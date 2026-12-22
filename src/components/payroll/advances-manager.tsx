@@ -1,0 +1,1003 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useForm, useWatch } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import {
+  History,
+  Loader2,
+  PencilLine,
+  Search,
+  Users,
+} from "lucide-react";
+import { toast } from "sonner";
+import type {
+  CashTransferMethod,
+  EmployeeStatus,
+  JsonAdvanceAdjustmentRecord,
+  JsonAdvanceRecord,
+  JsonEmployeeRecord,
+} from "@/lib/stores/json-store";
+import {
+  CASH_TRANSFER_METHODS,
+  correctAdvanceSchema,
+  createAdvanceSchema,
+  type CorrectAdvanceInput,
+} from "@/lib/validators/payroll";
+import { formatINR, getTodayIsoDate } from "@/lib/workforce/calculations";
+import { PageHeader } from "@/components/erp/page-header";
+import { EmptyState } from "@/components/erp/empty-state";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  AdvanceStatusBadge,
+  EmployeeStatusBadge,
+} from "@/components/workforce/status-badge";
+
+export interface EnrichedAdvanceRow extends JsonAdvanceRecord {
+  employeeCode: string;
+  employeeName: string;
+  employeeStatus: EmployeeStatus;
+  adjustments: JsonAdvanceAdjustmentRecord[];
+}
+
+export interface EmployeeBalanceRow {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  designation: string;
+  status: EmployeeStatus;
+  totalAdvances: string;
+  totalDeducted: string;
+  outstandingBalance: string;
+  advanceCount: number;
+}
+
+export interface EmployeeAdvanceLedgerRow extends EmployeeBalanceRow {
+  advances: EnrichedAdvanceRow[];
+}
+
+export interface AdvancesPayload {
+  advances: EnrichedAdvanceRow[];
+  summary: {
+    totalActiveAdvances: string;
+    filteredActiveAdvances: string;
+    totalDeductedInPayrolls: string;
+    totalOutstandingBalance: string;
+    totalReversedCount: number;
+  };
+  employeeBalances: EmployeeBalanceRow[];
+  employeeLedger: EmployeeAdvanceLedgerRow[];
+  monthlySummaries: Array<{
+    periodKey: string;
+    totalAmount: string;
+    count: number;
+  }>;
+  employees: JsonEmployeeRecord[];
+}
+
+interface AdvancesManagerProps {
+  initialData: AdvancesPayload;
+}
+
+export function AdvancesManager({ initialData }: AdvancesManagerProps) {
+  const [data, setData] = useState<AdvancesPayload>(initialData);
+  const [search, setSearch] = useState("");
+  const [employeeFilter, setEmployeeFilter] = useState("all");
+
+  // Inline quick-entry defaults (shared date and payment method so Enter submits valid records)
+  const [inlineDate, setInlineDate] = useState(getTodayIsoDate());
+  const [inlineMethod, setInlineMethod] = useState<CashTransferMethod>("Cash");
+  const [inlineAmounts, setInlineAmounts] = useState<Record<string, string>>(
+    {}
+  );
+  const [submittingEmployeeIds, setSubmittingEmployeeIds] = useState<
+    Record<string, boolean>
+  >({});
+
+  // Employee History dialog
+  const [historyEmployeeId, setHistoryEmployeeId] = useState<string | null>(
+    null
+  );
+
+  // Correction / Reversal dialog (scoped to an employee and selectable advance)
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [adjustEmployee, setAdjustEmployee] =
+    useState<EmployeeAdvanceLedgerRow | null>(null);
+  const [adjustTarget, setAdjustTarget] = useState<EnrichedAdvanceRow | null>(
+    null
+  );
+
+  const adjustForm = useForm<CorrectAdvanceInput>({
+    resolver: zodResolver(correctAdvanceSchema),
+    defaultValues: {
+      action: "Correction",
+      newAmount: "",
+      advanceDate: getTodayIsoDate(),
+      paymentMethod: "Cash",
+      reason: "",
+    },
+  });
+
+  const adjustAction = useWatch({
+    control: adjustForm.control,
+    name: "action",
+  });
+  const adjustMethod = useWatch({
+    control: adjustForm.control,
+    name: "paymentMethod",
+  });
+
+  const fetchAdvances = useCallback(
+    async (overrides?: { search?: string; employeeId?: string }) => {
+      try {
+        const s = overrides?.search ?? search;
+        const eId = overrides?.employeeId ?? employeeFilter;
+
+        const params = new URLSearchParams();
+        if (s.trim()) params.set("search", s.trim());
+        if (eId !== "all") params.set("employeeId", eId);
+
+        const res = await fetch(`/api/advances?${params.toString()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error("Failed");
+        const json = (await res.json()) as AdvancesPayload;
+        setData(json);
+      } catch {
+        toast.error("Unable to load advances");
+      }
+    },
+    [search, employeeFilter]
+  );
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchAdvances();
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [fetchAdvances]);
+
+  const historyEmployee =
+    historyEmployeeId !== null
+      ? data.employeeLedger.find(
+          (row) => row.employeeId === historyEmployeeId
+        ) ?? null
+      : null;
+
+  function loadAdvanceIntoAdjustForm(
+    advance: EnrichedAdvanceRow,
+    mode: "Correction" | "Reversal"
+  ) {
+    setAdjustTarget(advance);
+    adjustForm.reset({
+      action: mode,
+      newAmount: advance.amount,
+      advanceDate: advance.advanceDate,
+      paymentMethod: advance.paymentMethod,
+      reason: "",
+    });
+  }
+
+  function openEmployeeCorrectDialog(
+    row: EmployeeAdvanceLedgerRow,
+    specificAdvance?: EnrichedAdvanceRow,
+    mode: "Correction" | "Reversal" = "Correction"
+  ) {
+    const editableAdvances = row.advances.filter(
+      (adv) => adv.status !== "Reversed"
+    );
+    const chosen = specificAdvance ?? editableAdvances[0] ?? null;
+
+    if (!chosen || chosen.status === "Reversed") {
+      toast.error(
+        `No active advance transactions to correct for ${row.fullName}.`
+      );
+      return;
+    }
+
+    setAdjustEmployee(row);
+    loadAdvanceIntoAdjustForm(chosen, mode);
+    setAdjustOpen(true);
+  }
+
+  async function handleInlineAdvanceSubmit(row: EmployeeAdvanceLedgerRow) {
+    if (submittingEmployeeIds[row.employeeId]) return;
+
+    const rawAmount = (inlineAmounts[row.employeeId] ?? "").trim();
+    if (!rawAmount) {
+      toast.error("Enter an advance amount greater than zero.");
+      return;
+    }
+
+    const candidatePayload = {
+      employeeId: row.employeeId,
+      advanceDate: inlineDate,
+      amount: rawAmount,
+      paymentMethod: inlineMethod,
+      referenceNumber: "",
+      reason: "Staff advance",
+    };
+
+    const validated = createAdvanceSchema.safeParse(candidatePayload);
+    if (!validated.success) {
+      toast.error(
+        validated.error.issues[0]?.message ||
+          "Enter an advance amount greater than zero."
+      );
+      return;
+    }
+
+    setSubmittingEmployeeIds((prev) => ({ ...prev, [row.employeeId]: true }));
+    try {
+      const res = await fetch("/api/advances", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(validated.data),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.error || "Unable to record advance");
+        return;
+      }
+
+      setInlineAmounts((prev) => ({ ...prev, [row.employeeId]: "" }));
+      toast.success(
+        `Added ${formatINR(json.advance.amount)} (${json.advance.advanceCode}) for ${row.fullName}`
+      );
+      await fetchAdvances();
+    } catch {
+      toast.error("Network error while recording advance");
+    } finally {
+      setSubmittingEmployeeIds((prev) => ({
+        ...prev,
+        [row.employeeId]: false,
+      }));
+    }
+  }
+
+  async function onAdjustSubmit(values: CorrectAdvanceInput) {
+    if (!adjustTarget) return;
+    try {
+      const trimmedReason = (values.reason ?? "").trim();
+      const payload =
+        values.action === "Reversal"
+          ? { action: "Reversal", reason: trimmedReason }
+          : {
+              action: "Correction",
+              newAmount: values.newAmount,
+              advanceDate: values.advanceDate,
+              paymentMethod: values.paymentMethod,
+              reason: trimmedReason,
+            };
+      const res = await fetch(`/api/advances/${adjustTarget.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.error || "Unable to update advance");
+        return;
+      }
+      toast.success(
+        values.action === "Reversal"
+          ? `Advance ${adjustTarget.advanceCode} deleted with audit record`
+          : `Advance ${adjustTarget.advanceCode} corrected`
+      );
+      setAdjustOpen(false);
+      await fetchAdvances();
+    } catch {
+      toast.error("Network error while updating advance");
+    }
+  }
+
+  const editableAdjustAdvances =
+    adjustEmployee?.advances.filter((adv) => adv.status !== "Reversed") ?? [];
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Advance Payments"
+        description="Employees load automatically with their current advance balance. Enter an amount in any row to record an advance."
+      />
+
+      <Card>
+            <CardHeader className="gap-4">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div>
+                  <CardTitle className="text-base">
+                    Employee Advance Entry &amp; Balances
+                  </CardTitle>
+                  <CardDescription>
+                    Type an amount in an employee row and press Enter (or click Add) to record an advance immediately.
+                  </CardDescription>
+                </div>
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <div className="relative w-full sm:w-56">
+                    <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
+                    <Input
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Search name or ID..."
+                      className="pl-9"
+                    />
+                  </div>
+
+                  <Select
+                    value={employeeFilter}
+                    onValueChange={(v) => setEmployeeFilter(v)}
+                  >
+                    <SelectTrigger className="w-full sm:w-48">
+                      <SelectValue placeholder="All Employees" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Employees</SelectItem>
+                      {data.employees.map((emp) => (
+                        <SelectItem key={emp.id} value={emp.id}>
+                          {emp.employeeCode} — {emp.fullName}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 rounded-lg border border-border bg-secondary/45 p-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label
+                    htmlFor="inlineAdvanceDate"
+                    className="text-xs text-muted-foreground"
+                  >
+                    Advance Date
+                  </Label>
+                  <Input
+                    id="inlineAdvanceDate"
+                    type="date"
+                    value={inlineDate}
+                    onChange={(e) => setInlineDate(e.target.value)}
+                    className="h-8 bg-card text-xs"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <Label className="text-xs text-muted-foreground">
+                    Payment Method
+                  </Label>
+                  <Select
+                    value={inlineMethod}
+                    onValueChange={(v) =>
+                      setInlineMethod(v as CashTransferMethod)
+                    }
+                  >
+                    <SelectTrigger className="h-8 bg-card text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {CASH_TRANSFER_METHODS.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {m}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </CardHeader>
+
+            <CardContent>
+              {data.employeeLedger.length === 0 ? (
+                <EmptyState
+                  icon={Users}
+                  title="No employees found"
+                  description="Add employees in Employee Management or adjust your search filter to record advances."
+                  action={
+                    data.employees.length === 0 ? (
+                      <Button asChild variant="outline">
+                        <Link href="/employees">Go to Employee Management</Link>
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <div className="space-y-4">
+                  {/* Mobile Cards (<768px) */}
+                  <div className="space-y-3 md:hidden">
+                    {data.employeeLedger.map((row) => {
+                      const isSubmitting = Boolean(
+                        submittingEmployeeIds[row.employeeId]
+                      );
+                      const hasEditableAdvances = row.advances.some(
+                        (adv) => adv.status !== "Reversed"
+                      );
+
+                      return (
+                        <div
+                          key={row.employeeId}
+                          className="rounded-lg border border-border bg-background/60 p-3.5 space-y-3"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Link
+                                  href={`/employees/${row.employeeId}`}
+                                  className="font-semibold text-foreground hover:text-primary hover:underline truncate"
+                                >
+                                  {row.fullName}
+                                </Link>
+                                {row.status === "Inactive" ? (
+                                  <EmployeeStatusBadge status={row.status} />
+                                ) : null}
+                              </div>
+                              <p className="font-mono text-xs text-muted-foreground">
+                                {row.employeeCode}
+                              </p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                                Total Amount
+                              </p>
+                              <p className="text-sm font-semibold text-foreground">
+                                {formatINR(row.outstandingBalance)}
+                              </p>
+                            </div>
+                          </div>
+
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void handleInlineAdvanceSubmit(row);
+                            }}
+                            className="flex items-center gap-2"
+                          >
+                            <Input
+                              type="text"
+                              inputMode="decimal"
+                              value={inlineAmounts[row.employeeId] ?? ""}
+                              onChange={(e) =>
+                                setInlineAmounts((prev) => ({
+                                  ...prev,
+                                  [row.employeeId]: e.target.value,
+                                }))
+                              }
+                              placeholder="Enter amount"
+                              disabled={isSubmitting}
+                              aria-label={`Add advance amount for ${row.fullName}`}
+                              className="h-9"
+                            />
+                            <Button
+                              type="submit"
+                              size="sm"
+                              variant="outline"
+                              className="shrink-0"
+                              disabled={
+                                isSubmitting ||
+                                !(inlineAmounts[row.employeeId] ?? "").trim()
+                              }
+                            >
+                              {isSubmitting ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                "Add"
+                              )}
+                            </Button>
+                          </form>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="w-full"
+                              disabled={!hasEditableAdvances}
+                              onClick={() => openEmployeeCorrectDialog(row)}
+                            >
+                              <PencilLine className="size-3.5" />
+                              Correct
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="w-full"
+                              onClick={() =>
+                                setHistoryEmployeeId(row.employeeId)
+                              }
+                            >
+                              <History className="size-3.5" />
+                              History
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop & Tablet Table (>=768px) */}
+                  <div className="hidden md:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Employee Name</TableHead>
+                          <TableHead>Add Advance</TableHead>
+                          <TableHead>Total Amount</TableHead>
+                          <TableHead className="text-right">Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {data.employeeLedger.map((row) => {
+                          const isSubmitting = Boolean(
+                            submittingEmployeeIds[row.employeeId]
+                          );
+                          const hasEditableAdvances = row.advances.some(
+                            (adv) => adv.status !== "Reversed"
+                          );
+
+                          return (
+                            <TableRow key={row.employeeId}>
+                              <TableCell className="min-w-44">
+                                <div className="flex items-center gap-2">
+                                  <Link
+                                    href={`/employees/${row.employeeId}`}
+                                    className="font-semibold text-foreground hover:text-primary hover:underline"
+                                  >
+                                    {row.fullName}
+                                  </Link>
+                                  {row.status === "Inactive" ? (
+                                    <EmployeeStatusBadge status={row.status} />
+                                  ) : null}
+                                </div>
+                                <p className="font-mono text-xs text-muted-foreground">
+                                  {row.employeeCode}
+                                </p>
+                              </TableCell>
+
+                              <TableCell className="min-w-52">
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    void handleInlineAdvanceSubmit(row);
+                                  }}
+                                  className="flex items-center gap-2 max-w-xs"
+                                >
+                                  <Input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={inlineAmounts[row.employeeId] ?? ""}
+                                    onChange={(e) =>
+                                      setInlineAmounts((prev) => ({
+                                        ...prev,
+                                        [row.employeeId]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Enter amount"
+                                    disabled={isSubmitting}
+                                    aria-label={`Add advance amount for ${row.fullName}`}
+                                    className="h-9"
+                                  />
+                                  <Button
+                                    type="submit"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={
+                                      isSubmitting ||
+                                      !(
+                                        inlineAmounts[row.employeeId] ?? ""
+                                      ).trim()
+                                    }
+                                  >
+                                    {isSubmitting ? (
+                                      <Loader2 className="size-3.5 animate-spin" />
+                                    ) : (
+                                      "Add"
+                                    )}
+                                  </Button>
+                                </form>
+                              </TableCell>
+
+                              <TableCell className="font-semibold text-foreground whitespace-nowrap">
+                                {formatINR(row.outstandingBalance)}
+                              </TableCell>
+
+                              <TableCell className="text-right whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-2">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={!hasEditableAdvances}
+                                    onClick={() => openEmployeeCorrectDialog(row)}
+                                  >
+                                    <PencilLine className="size-3.5" />
+                                    Correct
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() =>
+                                      setHistoryEmployeeId(row.employeeId)
+                                    }
+                                  >
+                                    <History className="size-3.5" />
+                                    History
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </div>
+              )}
+            </CardContent>
+      </Card>
+
+      {/* Employee Advance History Dialog (Newest First) */}
+      <Dialog
+        open={Boolean(historyEmployee)}
+        onOpenChange={(open) => {
+          if (!open) setHistoryEmployeeId(null);
+        }}
+      >
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>
+              Advance History — {historyEmployee?.fullName} (
+              {historyEmployee?.employeeCode})
+            </DialogTitle>
+            <DialogDescription>
+              All advance transactions for this employee, newest first.
+            </DialogDescription>
+          </DialogHeader>
+
+          {historyEmployee ? (
+            <div className="space-y-4 text-sm">
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-background/70 p-3 sm:grid-cols-3">
+                <div>
+                  <span className="text-xs text-muted-foreground">
+                    Total Advances
+                  </span>
+                  <p className="font-semibold">
+                    {formatINR(historyEmployee.totalAdvances)}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-xs text-muted-foreground">
+                    Deducted in Payrolls
+                  </span>
+                  <p className="font-medium">
+                    {formatINR(historyEmployee.totalDeducted)}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-xs text-muted-foreground">
+                    Current Balance
+                  </span>
+                  <p className="font-semibold text-primary">
+                    {formatINR(historyEmployee.outstandingBalance)}
+                  </p>
+                </div>
+              </div>
+
+              {historyEmployee.advances.length === 0 ? (
+                <EmptyState
+                  icon={History}
+                  title="No advance transactions yet"
+                  description="Enter an amount in the table row and press Enter to record the first advance."
+                />
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Advance ID</TableHead>
+                      <TableHead>Amount</TableHead>
+                      <TableHead>Method</TableHead>
+                      <TableHead>Reason</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {historyEmployee.advances.map((adv) => (
+                      <TableRow key={adv.id}>
+                        <TableCell className="font-mono text-xs whitespace-nowrap">
+                          {adv.advanceDate}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs font-semibold text-primary whitespace-nowrap">
+                          {adv.advanceCode}
+                        </TableCell>
+                        <TableCell className="font-medium whitespace-nowrap">
+                          {formatINR(adv.amount)}
+                          {adv.originalAmount !== adv.amount ? (
+                            <p className="text-[11px] font-normal text-muted-foreground line-through">
+                              {formatINR(adv.originalAmount)}
+                            </p>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {adv.paymentMethod}
+                        </TableCell>
+                        <TableCell className="max-w-44 text-xs text-muted-foreground">
+                          <p className="truncate">{adv.reason}</p>
+                          {adv.adjustments.length > 0 ? (
+                            <p className="text-[11px] text-warning">
+                              {adv.adjustments.length} audit adjustment(s)
+                            </p>
+                          ) : null}
+                        </TableCell>
+                        <TableCell>
+                          <AdvanceStatusBadge status={adv.status} />
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {adv.status !== "Reversed" ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setHistoryEmployeeId(null);
+                                openEmployeeCorrectDialog(
+                                  historyEmployee,
+                                  adv,
+                                  "Correction"
+                                );
+                              }}
+                            >
+                              Correct
+                            </Button>
+                          ) : null}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      {/* Controlled Correction / Delete Dialog */}
+      <Dialog open={adjustOpen} onOpenChange={setAdjustOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>
+              {adjustAction === "Reversal"
+                ? `Delete Advance ${adjustTarget?.advanceCode}`
+                : `Correct Advance ${adjustTarget?.advanceCode}`}
+            </DialogTitle>
+            <DialogDescription>
+              {adjustEmployee
+                ? `${adjustEmployee.fullName} (${adjustEmployee.employeeCode}) — `
+                : ""}
+              Original advance entries remain preserved in audit history. Deleted entries have ₹0.00 effective balance and cannot be modified again.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form
+            onSubmit={adjustForm.handleSubmit(onAdjustSubmit)}
+            className="space-y-4"
+          >
+            {editableAdjustAdvances.length > 1 && adjustTarget ? (
+              <div className="space-y-1.5">
+                <Label>Select Advance Transaction</Label>
+                <Select
+                  value={adjustTarget.id}
+                  onValueChange={(id) => {
+                    const selected = editableAdjustAdvances.find(
+                      (a) => a.id === id
+                    );
+                    if (selected) {
+                      loadAdvanceIntoAdjustForm(selected, adjustAction);
+                    }
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {editableAdjustAdvances.map((adv) => (
+                      <SelectItem key={adv.id} value={adv.id}>
+                        {adv.advanceCode} · {adv.advanceDate} ·{" "}
+                        {formatINR(adv.amount)} ({adv.paymentMethod})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
+
+            <div className="space-y-1.5">
+              <Label>Action</Label>
+              <Select
+                value={adjustAction}
+                onValueChange={(v) =>
+                  adjustForm.setValue(
+                    "action",
+                    v as "Correction" | "Reversal"
+                  )
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Correction">
+                    Correction (Update Amount/Details)
+                  </SelectItem>
+                  <SelectItem value="Reversal">
+                    Deleted
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {adjustAction === "Correction" ? (
+              <>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="corrAmount">Corrected Amount (₹)</Label>
+                    <Input
+                      id="corrAmount"
+                      inputMode="decimal"
+                      {...adjustForm.register("newAmount")}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="corrDate">Advance Date</Label>
+                    <Input
+                      id="corrDate"
+                      type="date"
+                      {...adjustForm.register("advanceDate")}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Payment Method</Label>
+                  <Select
+                    value={adjustMethod ?? "Cash"}
+                    onValueChange={(v) =>
+                      adjustForm.setValue(
+                        "paymentMethod",
+                        v as CashTransferMethod
+                      )
+                    }
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {CASH_TRANSFER_METHODS.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {m}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </>
+            ) : null}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="corrReason">Audit Reason (Optional)</Label>
+              <Textarea
+                id="corrReason"
+                rows={2}
+                placeholder="Optional note explaining why this advance is being corrected or deleted"
+                {...adjustForm.register("reason")}
+              />
+              {adjustForm.formState.errors.reason ? (
+                <p className="text-xs text-destructive">
+                  {adjustForm.formState.errors.reason.message}
+                </p>
+              ) : null}
+            </div>
+
+            {adjustTarget && adjustTarget.adjustments.length > 0 ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Previous Adjustments on {adjustTarget.advanceCode}
+                </p>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Type</TableHead>
+                      <TableHead>Previous</TableHead>
+                      <TableHead>New</TableHead>
+                      <TableHead>Reason</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {adjustTarget.adjustments.map((adj) => (
+                      <TableRow key={adj.id}>
+                        <TableCell className="text-xs font-medium">
+                          {adj.adjustmentType === "Reversal"
+                            ? "Deleted"
+                            : adj.adjustmentType}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {formatINR(adj.previousAmount)}
+                        </TableCell>
+                        <TableCell className="text-xs font-medium">
+                          {formatINR(adj.newAmount)}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {adj.reason || "—"}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            ) : null}
+
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full sm:w-auto"
+                onClick={() => setAdjustOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                className="w-full sm:w-auto"
+                variant={adjustAction === "Reversal" ? "destructive" : "default"}
+                disabled={adjustForm.formState.isSubmitting}
+              >
+                {adjustForm.formState.isSubmitting ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    Applying...
+                  </>
+                ) : adjustAction === "Reversal" ? (
+                  "Confirm Delete"
+                ) : (
+                  "Save Correction"
+                )}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

@@ -1,0 +1,1614 @@
+import { randomUUID } from "node:crypto";
+import {
+  mutateJsonStore,
+  readJsonStore,
+  type CashTransferMethod,
+  type JsonAdvanceAdjustmentRecord,
+  type JsonAdvanceRecord,
+  type JsonErpDataFile,
+  type JsonPayrollAdjustmentRecord,
+  type JsonPayrollRecord,
+  type JsonSalaryPaymentRecord,
+  type PayrollAdjustmentType,
+  type PayrollStatus,
+  type SalaryCalculationMode,
+} from "../stores/json-store";
+import {
+  formatIsoDateParts,
+  formatPaiseToDecimal,
+  getDaysInMonth,
+  getMonthPrefix,
+  parseMoneyToPaise,
+  parseSignedMoneyToPaise,
+} from "../workforce/calculations";
+import { calculateEmployeeMonthlySalary } from "../workforce/salary-engine";
+import {
+  WorkforceConflictError,
+  WorkforceNotFoundError,
+  WorkforceRuleError,
+} from "../workforce/workforce-errors";
+
+function generateSequentialCode(
+  existingCodes: readonly string[],
+  prefix: string
+): string {
+  let maxNumber = 0;
+  const used = new Set<string>();
+  const pattern = new RegExp(`^${prefix}-(\\d+)$`);
+
+  for (const code of existingCodes) {
+    const normalized = code.trim().toUpperCase();
+    used.add(normalized);
+    const match = pattern.exec(normalized);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > maxNumber) {
+        maxNumber = parsed;
+      }
+    }
+  }
+
+  let candidateNum = maxNumber + 1;
+  let candidate = `${prefix}-${String(candidateNum).padStart(4, "0")}`;
+  while (used.has(candidate)) {
+    candidateNum += 1;
+    candidate = `${prefix}-${String(candidateNum).padStart(4, "0")}`;
+  }
+  return candidate;
+}
+
+export function getPayrollPeriodBounds(year: number, month: number) {
+  const days = getDaysInMonth(year, month);
+  return {
+    periodKey: `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`,
+    monthStart: formatIsoDateParts(year, month, 1),
+    monthEnd: formatIsoDateParts(year, month, days),
+  };
+}
+
+export function computeEmployeeAdvanceMetrics(
+  data: Pick<JsonErpDataFile, "advances" | "payrolls">,
+  employeeId: string
+): {
+  totalEffectiveAdvancesPaise: bigint;
+  totalDeductedInPayrollsPaise: bigint;
+  outstandingBalancePaise: bigint;
+  advanceCount: number;
+} {
+  let totalEffectiveAdvancesPaise = 0n;
+  let advanceCount = 0;
+  for (const adv of data.advances) {
+    if (adv.employeeId !== employeeId) continue;
+    advanceCount += 1;
+    if (adv.status !== "Reversed") {
+      totalEffectiveAdvancesPaise += parseMoneyToPaise(adv.amount);
+    }
+  }
+
+  let totalDeductedInPayrollsPaise = 0n;
+  for (const payroll of data.payrolls) {
+    if (payroll.employeeId !== employeeId || payroll.status === "Draft") {
+      continue;
+    }
+    totalDeductedInPayrollsPaise += parseMoneyToPaise(payroll.advanceDeduction);
+  }
+
+  const outstandingBalancePaise =
+    totalEffectiveAdvancesPaise > totalDeductedInPayrollsPaise
+      ? totalEffectiveAdvancesPaise - totalDeductedInPayrollsPaise
+      : 0n;
+
+  return {
+    totalEffectiveAdvancesPaise,
+    totalDeductedInPayrollsPaise,
+    outstandingBalancePaise,
+    advanceCount,
+  };
+}
+
+export function computeMonthlyAdvanceSnapshotForEmployee(params: {
+  data: Pick<JsonErpDataFile, "advances" | "payrolls">;
+  employeeId: string;
+  year: number;
+  month: number;
+  excludePayrollId?: string;
+}): {
+  previousAdvanceBalancePaise: bigint;
+  currentMonthAdvancesPaise: bigint;
+  availableAdvanceBalancePaise: bigint;
+  globalRemainingUnallocatedPaise: bigint;
+} {
+  const { monthStart, monthEnd } = getPayrollPeriodBounds(
+    params.year,
+    params.month
+  );
+
+  let advancesBeforeMonthPaise = 0n;
+  let currentMonthAdvancesPaise = 0n;
+  let totalAdvancesAllTimePaise = 0n;
+
+  for (const adv of params.data.advances) {
+    if (adv.employeeId !== params.employeeId || adv.status === "Reversed") {
+      continue;
+    }
+    const amt = parseMoneyToPaise(adv.amount);
+    totalAdvancesAllTimePaise += amt;
+    if (adv.advanceDate < monthStart) {
+      advancesBeforeMonthPaise += amt;
+    } else if (adv.advanceDate <= monthEnd) {
+      currentMonthAdvancesPaise += amt;
+    }
+  }
+
+  let deductionsStrictlyBeforeMonthPaise = 0n;
+  let deductionsInOtherPayrollsPaise = 0n;
+
+  for (const payroll of params.data.payrolls) {
+    if (payroll.employeeId !== params.employeeId) continue;
+    if (payroll.status === "Draft") continue;
+    if (params.excludePayrollId && payroll.id === params.excludePayrollId) {
+      continue;
+    }
+    const ded = parseMoneyToPaise(payroll.advanceDeduction);
+    deductionsInOtherPayrollsPaise += ded;
+
+    if (
+      payroll.year < params.year ||
+      (payroll.year === params.year && payroll.month < params.month)
+    ) {
+      deductionsStrictlyBeforeMonthPaise += ded;
+    }
+  }
+
+  const previousAdvanceBalancePaise =
+    advancesBeforeMonthPaise > deductionsStrictlyBeforeMonthPaise
+      ? advancesBeforeMonthPaise - deductionsStrictlyBeforeMonthPaise
+      : 0n;
+
+  const availableAdvanceBalancePaise =
+    previousAdvanceBalancePaise + currentMonthAdvancesPaise;
+
+  const globalRemainingUnallocatedPaise =
+    totalAdvancesAllTimePaise > deductionsInOtherPayrollsPaise
+      ? totalAdvancesAllTimePaise - deductionsInOtherPayrollsPaise
+      : 0n;
+
+  return {
+    previousAdvanceBalancePaise,
+    currentMonthAdvancesPaise,
+    availableAdvanceBalancePaise,
+    globalRemainingUnallocatedPaise,
+  };
+}
+
+function computeDefaultAdvanceDeductionPaise(params: {
+  earnedSalaryPaise: bigint;
+  availableAdvanceBalancePaise: bigint;
+  globalRemainingUnallocatedPaise: bigint;
+}): bigint {
+  const maxAllowedByAdvance =
+    params.availableAdvanceBalancePaise <
+    params.globalRemainingUnallocatedPaise
+      ? params.availableAdvanceBalancePaise
+      : params.globalRemainingUnallocatedPaise;
+  return maxAllowedByAdvance < params.earnedSalaryPaise
+    ? maxAllowedByAdvance
+    : params.earnedSalaryPaise;
+}
+
+function resolveDraftPayrollLiveAdvances(
+  data: JsonErpDataFile,
+  payroll: JsonPayrollRecord
+): JsonPayrollRecord {
+  const employee = data.employees.find((e) => e.id === payroll.employeeId);
+  const salaryMode: SalaryCalculationMode =
+    payroll.salaryMode ?? employee?.salaryMode ?? "Regular";
+
+  if (payroll.status !== "Draft") {
+    return payroll.salaryMode ? payroll : { ...payroll, salaryMode };
+  }
+
+  let syncedPayroll = payroll;
+  if (employee) {
+    const calc = calculateEmployeeMonthlySalary({
+      employee,
+      salaryHistory: data.employeeSalaryHistory.filter(
+        (s) => s.employeeId === employee.id
+      ),
+      attendance: data.attendance.filter((a) => a.employeeId === employee.id),
+      holidays: data.holidays,
+      year: payroll.year,
+      month: payroll.month,
+      salaryMode,
+    });
+
+    syncedPayroll = {
+      ...payroll,
+      employeeCode: employee.employeeCode,
+      employeeName: employee.fullName,
+      designation: employee.designation,
+      salaryMode: calc.salaryMode,
+      monthlySalary: calc.applicableMonthlySalary,
+      isProrated: calc.isProrated,
+      salaryPeriods: calc.salaryPeriods,
+      totalCalendarDays: calc.workingDaysSummary.totalCalendarDays,
+      sundays: calc.workingDaysSummary.sundays,
+      nonSundayHolidays: calc.workingDaysSummary.nonSundayHolidays,
+      sundayHolidays: calc.workingDaysSummary.sundayHolidays,
+      workingDays: calc.workingDaysSummary.workingDays,
+      presentDays: calc.presentDays,
+      halfDays: calc.halfDays,
+      paidLeaveDays: calc.paidLeaveDays,
+      unpaidLeaveDays: calc.unpaidLeaveDays,
+      absentDays: calc.absentDays,
+      payableDays: calc.payableDays,
+      dailySalary: calc.dailySalary,
+      earnedSalary: calc.earnedSalary,
+    };
+  }
+
+  const advSnapshot = computeMonthlyAdvanceSnapshotForEmployee({
+    data,
+    employeeId: syncedPayroll.employeeId,
+    year: syncedPayroll.year,
+    month: syncedPayroll.month,
+    excludePayrollId: syncedPayroll.id,
+  });
+  const earnedPaise = parseMoneyToPaise(syncedPayroll.earnedSalary);
+  const adjPaise = parseSignedMoneyToPaise(syncedPayroll.adjustmentTotal);
+  const autoDeductionPaise = computeDefaultAdvanceDeductionPaise({
+    earnedSalaryPaise: earnedPaise,
+    availableAdvanceBalancePaise: advSnapshot.availableAdvanceBalancePaise,
+    globalRemainingUnallocatedPaise:
+      advSnapshot.globalRemainingUnallocatedPaise,
+  });
+  const netPaise = earnedPaise + adjPaise - autoDeductionPaise;
+  const safeNetPaise = netPaise > 0n ? netPaise : 0n;
+  const netFormatted = formatPaiseToDecimal(safeNetPaise);
+
+  return {
+    ...syncedPayroll,
+    salaryMode,
+    previousAdvanceBalance: formatPaiseToDecimal(
+      advSnapshot.previousAdvanceBalancePaise
+    ),
+    currentMonthAdvances: formatPaiseToDecimal(
+      advSnapshot.currentMonthAdvancesPaise
+    ),
+    availableAdvanceBalance: formatPaiseToDecimal(
+      advSnapshot.availableAdvanceBalancePaise
+    ),
+    advanceDeduction: formatPaiseToDecimal(autoDeductionPaise),
+    netSalary: netFormatted,
+    remainingAmount: netFormatted,
+  };
+}
+
+export interface AdvanceListFilters {
+  search?: string;
+  employeeId?: string;
+  startDate?: string;
+  endDate?: string;
+  paymentMethod?: "All" | CashTransferMethod;
+}
+
+export async function listAdvances(filters: AdvanceListFilters = {}) {
+  const data = await readJsonStore();
+  const employeesById = new Map(data.employees.map((e) => [e.id, e]));
+  const adjustmentsByAdvanceId = new Map<
+    string,
+    JsonAdvanceAdjustmentRecord[]
+  >();
+
+  for (const adj of data.advanceAdjustments) {
+    const list = adjustmentsByAdvanceId.get(adj.advanceId) ?? [];
+    list.push(adj);
+    adjustmentsByAdvanceId.set(adj.advanceId, list);
+  }
+
+  const query = filters.search?.trim().toLowerCase() || "";
+
+  const advances = [...data.advances]
+    .filter((adv) => {
+      if (filters.employeeId && adv.employeeId !== filters.employeeId) {
+        return false;
+      }
+      if (
+        filters.paymentMethod &&
+        filters.paymentMethod !== "All" &&
+        adv.paymentMethod !== filters.paymentMethod
+      ) {
+        return false;
+      }
+      if (filters.startDate && adv.advanceDate < filters.startDate) {
+        return false;
+      }
+      if (filters.endDate && adv.advanceDate > filters.endDate) {
+        return false;
+      }
+      if (query) {
+        const emp = employeesById.get(adv.employeeId);
+        const matchesAdv =
+          adv.advanceCode.toLowerCase().includes(query) ||
+          adv.reason.toLowerCase().includes(query) ||
+          adv.referenceNumber.toLowerCase().includes(query);
+        const matchesEmp = emp
+          ? emp.fullName.toLowerCase().includes(query) ||
+            emp.employeeCode.toLowerCase().includes(query)
+          : false;
+        if (!matchesAdv && !matchesEmp) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const dateCmp = b.advanceDate.localeCompare(a.advanceDate);
+      if (dateCmp !== 0) return dateCmp;
+      return b.createdAt.localeCompare(a.createdAt);
+    })
+    .map((adv) => {
+      const emp = employeesById.get(adv.employeeId);
+      const adjustments = [...(adjustmentsByAdvanceId.get(adv.id) ?? [])].sort(
+        (a, b) => b.createdAt.localeCompare(a.createdAt)
+      );
+      return {
+        ...adv,
+        employeeCode: emp?.employeeCode ?? "—",
+        employeeName: emp?.fullName ?? "Unknown Employee",
+        employeeStatus: emp?.status ?? "Inactive",
+        adjustments,
+      };
+    });
+
+  let totalActiveAdvancesPaise = 0n;
+  let totalFilteredAdvancesPaise = 0n;
+  let totalReversedCount = 0;
+
+  for (const adv of data.advances) {
+    if (adv.status === "Reversed") {
+      totalReversedCount += 1;
+    } else {
+      totalActiveAdvancesPaise += parseMoneyToPaise(adv.amount);
+    }
+  }
+  for (const adv of advances) {
+    if (adv.status !== "Reversed") {
+      totalFilteredAdvancesPaise += parseMoneyToPaise(adv.amount);
+    }
+  }
+
+  let totalDeductedInPayrollsPaise = 0n;
+  for (const p of data.payrolls) {
+    if (p.status === "Draft") continue;
+    totalDeductedInPayrollsPaise += parseMoneyToPaise(p.advanceDeduction);
+  }
+  const totalOutstandingBalancePaise =
+    totalActiveAdvancesPaise > totalDeductedInPayrollsPaise
+      ? totalActiveAdvancesPaise - totalDeductedInPayrollsPaise
+      : 0n;
+
+  const allAdvancesByEmployeeId = new Map<
+    string,
+    Array<
+      JsonAdvanceRecord & {
+        employeeCode: string;
+        employeeName: string;
+        employeeStatus: "Active" | "Inactive";
+        adjustments: JsonAdvanceAdjustmentRecord[];
+      }
+    >
+  >();
+
+  const sortedAllAdvances = [...data.advances].sort((a, b) => {
+    const dateCmp = b.advanceDate.localeCompare(a.advanceDate);
+    if (dateCmp !== 0) return dateCmp;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+
+  for (const adv of sortedAllAdvances) {
+    const emp = employeesById.get(adv.employeeId);
+    const adjustments = [...(adjustmentsByAdvanceId.get(adv.id) ?? [])].sort(
+      (a, b) => b.createdAt.localeCompare(a.createdAt)
+    );
+    const enriched = {
+      ...adv,
+      employeeCode: emp?.employeeCode ?? "—",
+      employeeName: emp?.fullName ?? "Unknown Employee",
+      employeeStatus: emp?.status ?? ("Inactive" as const),
+      adjustments,
+    };
+    const list = allAdvancesByEmployeeId.get(adv.employeeId) ?? [];
+    list.push(enriched);
+    allAdvancesByEmployeeId.set(adv.employeeId, list);
+  }
+
+  const allEmployeeBalances = [...data.employees]
+    .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode))
+    .map((emp) => {
+      const metrics = computeEmployeeAdvanceMetrics(data, emp.id);
+      return {
+        employeeId: emp.id,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        designation: emp.designation,
+        status: emp.status,
+        totalAdvances: formatPaiseToDecimal(metrics.totalEffectiveAdvancesPaise),
+        totalDeducted: formatPaiseToDecimal(
+          metrics.totalDeductedInPayrollsPaise
+        ),
+        outstandingBalance: formatPaiseToDecimal(
+          metrics.outstandingBalancePaise
+        ),
+        advanceCount: metrics.advanceCount,
+      };
+    });
+
+  const employeeBalances = allEmployeeBalances.filter(
+    (b) => b.advanceCount > 0 || parseMoneyToPaise(b.outstandingBalance) > 0n
+  );
+
+  const employeeLedger = allEmployeeBalances
+    .filter((row) => {
+      if (filters.employeeId && row.employeeId !== filters.employeeId) {
+        return false;
+      }
+      if (query) {
+        return (
+          row.fullName.toLowerCase().includes(query) ||
+          row.employeeCode.toLowerCase().includes(query) ||
+          row.designation.toLowerCase().includes(query)
+        );
+      }
+      return true;
+    })
+    .map((row) => ({
+      ...row,
+      advances: allAdvancesByEmployeeId.get(row.employeeId) ?? [],
+    }));
+
+  const monthlyMap = new Map<
+    string,
+    { periodKey: string; totalPaise: bigint; count: number }
+  >();
+  for (const adv of data.advances) {
+    if (adv.status === "Reversed") continue;
+    const periodKey = adv.advanceDate.slice(0, 7);
+    const existing = monthlyMap.get(periodKey) ?? {
+      periodKey,
+      totalPaise: 0n,
+      count: 0,
+    };
+    existing.totalPaise += parseMoneyToPaise(adv.amount);
+    existing.count += 1;
+    monthlyMap.set(periodKey, existing);
+  }
+
+  const monthlySummaries = Array.from(monthlyMap.values())
+    .sort((a, b) => b.periodKey.localeCompare(a.periodKey))
+    .map((item) => ({
+      periodKey: item.periodKey,
+      totalAmount: formatPaiseToDecimal(item.totalPaise),
+      count: item.count,
+    }));
+
+  return {
+    advances,
+    summary: {
+      totalActiveAdvances: formatPaiseToDecimal(totalActiveAdvancesPaise),
+      filteredActiveAdvances: formatPaiseToDecimal(totalFilteredAdvancesPaise),
+      totalDeductedInPayrolls: formatPaiseToDecimal(
+        totalDeductedInPayrollsPaise
+      ),
+      totalOutstandingBalance: formatPaiseToDecimal(
+        totalOutstandingBalancePaise
+      ),
+      totalReversedCount,
+    },
+    employeeBalances,
+    employeeLedger,
+    monthlySummaries,
+    employees: [...data.employees].sort((a, b) =>
+      a.employeeCode.localeCompare(b.employeeCode)
+    ),
+  };
+}
+
+export async function createAdvanceRecord(params: {
+  input: {
+    employeeId: string;
+    advanceDate: string;
+    amount: string;
+    paymentMethod: CashTransferMethod;
+    referenceNumber: string;
+    reason: string;
+  };
+  actorUserId: string;
+  ipAddress: string | null;
+}): Promise<JsonAdvanceRecord> {
+  const normalizedAmount = formatPaiseToDecimal(
+    parseMoneyToPaise(params.input.amount)
+  );
+  const trimmedRef = params.input.referenceNumber.trim();
+
+  return mutateJsonStore((data) => {
+    const employee = data.employees.find(
+      (e) => e.id === params.input.employeeId
+    );
+    if (!employee) {
+      throw new WorkforceNotFoundError("Employee not found.");
+    }
+
+    if (trimmedRef) {
+      const dupRef = data.advances.find(
+        (a) =>
+          a.status !== "Reversed" &&
+          a.referenceNumber.toLowerCase() === trimmedRef.toLowerCase()
+      );
+      if (dupRef) {
+        throw new WorkforceConflictError(
+          `Reference number "${trimmedRef}" is already used on advance ${dupRef.advanceCode}.`
+        );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const advanceCode = generateSequentialCode(
+      data.advances.map((a) => a.advanceCode),
+      "ADV"
+    );
+
+    const advance: JsonAdvanceRecord = {
+      id: randomUUID(),
+      advanceCode,
+      employeeId: employee.id,
+      advanceDate: params.input.advanceDate,
+      originalAmount: normalizedAmount,
+      amount: normalizedAmount,
+      paymentMethod: params.input.paymentMethod,
+      referenceNumber: trimmedRef,
+      reason: params.input.reason.trim(),
+      status: "Active",
+      recordedByUserId: params.actorUserId,
+      reversedAt: null,
+      reversedByUserId: null,
+      reversalReason: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    data.advances.push(advance);
+    data.auditLogs.push({
+      id: randomUUID(),
+      userId: params.actorUserId,
+      action: "ADVANCE_CREATED",
+      entityType: "Advance",
+      entityId: advance.id,
+      details: {
+        advanceCode: advance.advanceCode,
+        employeeCode: employee.employeeCode,
+        amount: advance.amount,
+        paymentMethod: advance.paymentMethod,
+      },
+      ipAddress: params.ipAddress,
+      createdAt: nowIso,
+    });
+
+    return advance;
+  });
+}
+
+export async function correctOrReverseAdvance(params: {
+  advanceId: string;
+  input: {
+    action: "Correction" | "Reversal";
+    newAmount?: string;
+    advanceDate?: string;
+    paymentMethod?: CashTransferMethod;
+    referenceNumber?: string;
+    reason?: string;
+  };
+  actorUserId: string;
+  ipAddress: string | null;
+}): Promise<{
+  advance: JsonAdvanceRecord;
+  adjustment: JsonAdvanceAdjustmentRecord;
+}> {
+  return mutateJsonStore((data) => {
+    const advance = data.advances.find((a) => a.id === params.advanceId);
+    if (!advance) {
+      throw new WorkforceNotFoundError("Advance record not found.");
+    }
+
+    if (advance.status === "Reversed") {
+      throw new WorkforceConflictError(
+        `Advance ${advance.advanceCode} has already been deleted and cannot be modified again.`
+      );
+    }
+
+    const oldAmountPaise = parseMoneyToPaise(advance.amount);
+    const newAmountPaise =
+      params.input.action === "Reversal"
+        ? 0n
+        : params.input.newAmount !== undefined
+          ? parseMoneyToPaise(params.input.newAmount)
+          : oldAmountPaise;
+
+    const metrics = computeEmployeeAdvanceMetrics(data, advance.employeeId);
+    const projectedTotalAdvances =
+      metrics.totalEffectiveAdvancesPaise - oldAmountPaise + newAmountPaise;
+
+    if (projectedTotalAdvances < metrics.totalDeductedInPayrollsPaise) {
+      throw new WorkforceRuleError(
+        `Cannot ${params.input.action === "Reversal" ? "delete" : "correct"} this advance because ₹${formatPaiseToDecimal(metrics.totalDeductedInPayrollsPaise)} has already been deducted in existing payrolls. Adjust payroll deductions first.`
+      );
+    }
+
+    if (params.input.referenceNumber !== undefined) {
+      const trimmedRef = params.input.referenceNumber.trim();
+      if (trimmedRef) {
+        const dupRef = data.advances.find(
+          (a) =>
+            a.id !== advance.id &&
+            a.status !== "Reversed" &&
+            a.referenceNumber.toLowerCase() === trimmedRef.toLowerCase()
+        );
+        if (dupRef) {
+          throw new WorkforceConflictError(
+            `Reference number "${trimmedRef}" is already used on advance ${dupRef.advanceCode}.`
+          );
+        }
+      }
+      advance.referenceNumber = trimmedRef;
+    }
+
+    const nowIso = new Date().toISOString();
+    const newAmountFormatted = formatPaiseToDecimal(newAmountPaise);
+    const previousAmountFormatted = advance.amount;
+    const trimmedReason = (params.input.reason ?? "").trim();
+
+    const adjustment: JsonAdvanceAdjustmentRecord = {
+      id: randomUUID(),
+      advanceId: advance.id,
+      employeeId: advance.employeeId,
+      adjustmentType: params.input.action,
+      previousAmount: previousAmountFormatted,
+      newAmount: newAmountFormatted,
+      reason: trimmedReason,
+      performedByUserId: params.actorUserId,
+      createdAt: nowIso,
+    };
+
+    advance.amount = newAmountFormatted;
+    if (params.input.action === "Reversal") {
+      advance.status = "Reversed";
+      advance.reversedAt = nowIso;
+      advance.reversedByUserId = params.actorUserId;
+      advance.reversalReason = trimmedReason || null;
+    } else {
+      advance.status = "Corrected";
+      if (params.input.advanceDate !== undefined) {
+        advance.advanceDate = params.input.advanceDate;
+      }
+      if (params.input.paymentMethod !== undefined) {
+        advance.paymentMethod = params.input.paymentMethod;
+      }
+    }
+    advance.updatedAt = nowIso;
+
+    data.advanceAdjustments.push(adjustment);
+    data.auditLogs.push({
+      id: randomUUID(),
+      userId: params.actorUserId,
+      action:
+        params.input.action === "Reversal"
+          ? "ADVANCE_REVERSED"
+          : "ADVANCE_CORRECTED",
+      entityType: "Advance",
+      entityId: advance.id,
+      details: {
+        advanceCode: advance.advanceCode,
+        previousAmount: previousAmountFormatted,
+        newAmount: newAmountFormatted,
+        reason: adjustment.reason,
+      },
+      ipAddress: params.ipAddress,
+      createdAt: nowIso,
+    });
+
+    return { advance, adjustment };
+  });
+}
+
+export interface PayrollListFilters {
+  year: number;
+  month: number;
+  search?: string;
+  status?: "All" | PayrollStatus;
+}
+
+export async function listPayrolls(filters: PayrollListFilters) {
+  const data = await readJsonStore();
+  const { periodKey, monthEnd } = getPayrollPeriodBounds(
+    filters.year,
+    filters.month
+  );
+  const query = filters.search?.trim().toLowerCase() || "";
+  const statusFilter = filters.status ?? "All";
+  const monthPrefix = getMonthPrefix(filters.year, filters.month);
+
+  const paymentsByPayrollId = new Map<string, JsonSalaryPaymentRecord[]>();
+  for (const payment of data.salaryPayments) {
+    const list = paymentsByPayrollId.get(payment.payrollId) ?? [];
+    list.push(payment);
+    paymentsByPayrollId.set(payment.payrollId, list);
+  }
+
+  const adjustmentsByPayrollId = new Map<
+    string,
+    JsonPayrollAdjustmentRecord[]
+  >();
+  for (const adj of data.payrollAdjustments) {
+    const list = adjustmentsByPayrollId.get(adj.payrollId) ?? [];
+    list.push(adj);
+    adjustmentsByPayrollId.set(adj.payrollId, list);
+  }
+
+  const allPeriodPayrolls = data.payrolls
+    .filter((p) => p.periodKey === periodKey)
+    .map((p) => resolveDraftPayrollLiveAdvances(data, p));
+  const existingEmployeeIds = new Set(
+    allPeriodPayrolls.map((p) => p.employeeId)
+  );
+
+  // Determine how many eligible employees do not yet have payroll generated for this month
+  let missingEligibleCount = 0;
+  const eligibleEmployeesForDropdown = [];
+  for (const emp of data.employees) {
+    const hasMonthAttendance = data.attendance.some(
+      (a) => a.employeeId === emp.id && a.date.startsWith(monthPrefix)
+    );
+    const advMetrics = computeEmployeeAdvanceMetrics(data, emp.id);
+    const isEligible =
+      emp.status === "Active"
+        ? emp.joiningDate <= monthEnd ||
+          hasMonthAttendance ||
+          advMetrics.outstandingBalancePaise > 0n
+        : hasMonthAttendance || advMetrics.outstandingBalancePaise > 0n;
+
+    if (isEligible) {
+      eligibleEmployeesForDropdown.push({
+        id: emp.id,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        status: emp.status,
+        hasPayroll: existingEmployeeIds.has(emp.id),
+      });
+      if (!existingEmployeeIds.has(emp.id)) {
+        missingEligibleCount += 1;
+      }
+    }
+  }
+
+  let totalEarnedPaise = 0n;
+  let totalDeductionPaise = 0n;
+  let totalPaidPaise = 0n;
+  let totalRemainingPaise = 0n;
+
+  for (const p of allPeriodPayrolls) {
+    totalEarnedPaise += parseMoneyToPaise(p.earnedSalary);
+    totalDeductionPaise += parseMoneyToPaise(p.advanceDeduction);
+    totalPaidPaise += parseMoneyToPaise(p.paidAmount);
+    totalRemainingPaise += parseMoneyToPaise(p.remainingAmount);
+  }
+
+  const payrolls = [...allPeriodPayrolls]
+    .filter((p) => {
+      if (statusFilter !== "All" && p.status !== statusFilter) return false;
+      if (query) {
+        return (
+          p.employeeName.toLowerCase().includes(query) ||
+          p.employeeCode.toLowerCase().includes(query) ||
+          p.payrollCode.toLowerCase().includes(query)
+        );
+      }
+      return true;
+    })
+    .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode))
+    .map((p) => ({
+      ...p,
+      payments: [...(paymentsByPayrollId.get(p.id) ?? [])].sort((a, b) =>
+        b.paymentDate.localeCompare(a.paymentDate)
+      ),
+      adjustments: [...(adjustmentsByPayrollId.get(p.id) ?? [])].sort(
+        (a, b) => b.createdAt.localeCompare(a.createdAt)
+      ),
+    }));
+
+  return {
+    year: filters.year,
+    month: filters.month,
+    periodKey,
+    payrolls,
+    summary: {
+      totalEmployees: allPeriodPayrolls.length,
+      totalEarnedSalary: formatPaiseToDecimal(totalEarnedPaise),
+      totalAdvancesDeducted: formatPaiseToDecimal(totalDeductionPaise),
+      totalSalaryPaid: formatPaiseToDecimal(totalPaidPaise),
+      totalRemainingPayable: formatPaiseToDecimal(totalRemainingPaise),
+      missingEligibleCount,
+    },
+    eligibleEmployees: eligibleEmployeesForDropdown.sort((a, b) =>
+      a.employeeCode.localeCompare(b.employeeCode)
+    ),
+  };
+}
+
+export async function generateMonthlyPayrolls(params: {
+  year: number;
+  month: number;
+  employeeId?: string;
+  actorUserId: string;
+  ipAddress: string | null;
+}) {
+  const { periodKey, monthEnd } = getPayrollPeriodBounds(
+    params.year,
+    params.month
+  );
+  const monthPrefix = getMonthPrefix(params.year, params.month);
+
+  return mutateJsonStore((data) => {
+    const targetEmployees = params.employeeId
+      ? data.employees.filter((e) => e.id === params.employeeId)
+      : [...data.employees].sort((a, b) =>
+          a.employeeCode.localeCompare(b.employeeCode)
+        );
+
+    if (params.employeeId && targetEmployees.length === 0) {
+      throw new WorkforceNotFoundError("Employee not found.");
+    }
+
+    const generated: JsonPayrollRecord[] = [];
+    const skippedExisting: JsonPayrollRecord[] = [];
+
+    for (const emp of targetEmployees) {
+      const existing = data.payrolls.find(
+        (p) => p.employeeId === emp.id && p.periodKey === periodKey
+      );
+      if (existing) {
+        if (params.employeeId) {
+          throw new WorkforceConflictError(
+            `Payroll ${existing.payrollCode} already exists for ${emp.fullName} in ${periodKey}.`
+          );
+        }
+        skippedExisting.push(existing);
+        continue;
+      }
+
+      const empAttendance = data.attendance.filter(
+        (a) => a.employeeId === emp.id
+      );
+      const hasMonthAttendance = empAttendance.some((a) =>
+        a.date.startsWith(monthPrefix)
+      );
+      const advSnapshot = computeMonthlyAdvanceSnapshotForEmployee({
+        data,
+        employeeId: emp.id,
+        year: params.year,
+        month: params.month,
+      });
+
+      const isEligible =
+        emp.status === "Active"
+          ? emp.joiningDate <= monthEnd ||
+            hasMonthAttendance ||
+            advSnapshot.availableAdvanceBalancePaise > 0n
+          : hasMonthAttendance || advSnapshot.availableAdvanceBalancePaise > 0n;
+
+      if (!isEligible) {
+        if (params.employeeId) {
+          throw new WorkforceRuleError(
+            `${emp.fullName} is ${emp.status} with no attendance or outstanding advance balance for ${periodKey}.`
+          );
+        }
+        continue;
+      }
+
+      const empSalaryHistory = data.employeeSalaryHistory.filter(
+        (s) => s.employeeId === emp.id
+      );
+
+      const salaryMode: SalaryCalculationMode = emp.salaryMode ?? "Regular";
+      const calc = calculateEmployeeMonthlySalary({
+        employee: emp,
+        salaryHistory: empSalaryHistory,
+        attendance: empAttendance,
+        holidays: data.holidays,
+        year: params.year,
+        month: params.month,
+        salaryMode,
+      });
+
+      const nowIso = new Date().toISOString();
+      const payrollCode = generateSequentialCode(
+        data.payrolls.map((p) => p.payrollCode),
+        "PRL"
+      );
+
+      const earnedPaise = parseMoneyToPaise(calc.earnedSalary);
+      const autoDeductionPaise = computeDefaultAdvanceDeductionPaise({
+        earnedSalaryPaise: earnedPaise,
+        availableAdvanceBalancePaise: advSnapshot.availableAdvanceBalancePaise,
+        globalRemainingUnallocatedPaise:
+          advSnapshot.globalRemainingUnallocatedPaise,
+      });
+      const netSalaryFormatted = formatPaiseToDecimal(
+        earnedPaise - autoDeductionPaise
+      );
+
+      const record: JsonPayrollRecord = {
+        id: randomUUID(),
+        payrollCode,
+        employeeId: emp.id,
+        employeeCode: emp.employeeCode,
+        employeeName: emp.fullName,
+        designation: emp.designation,
+        year: params.year,
+        month: params.month,
+        periodKey,
+        salaryMode: calc.salaryMode,
+        monthlySalary: calc.applicableMonthlySalary,
+        isProrated: calc.isProrated,
+        salaryPeriods: calc.salaryPeriods,
+        totalCalendarDays: calc.workingDaysSummary.totalCalendarDays,
+        sundays: calc.workingDaysSummary.sundays,
+        nonSundayHolidays: calc.workingDaysSummary.nonSundayHolidays,
+        sundayHolidays: calc.workingDaysSummary.sundayHolidays,
+        workingDays: calc.workingDaysSummary.workingDays,
+        presentDays: calc.presentDays,
+        halfDays: calc.halfDays,
+        paidLeaveDays: calc.paidLeaveDays,
+        unpaidLeaveDays: calc.unpaidLeaveDays,
+        absentDays: calc.absentDays,
+        payableDays: calc.payableDays,
+        dailySalary: calc.dailySalary,
+        earnedSalary: calc.earnedSalary,
+        previousAdvanceBalance: formatPaiseToDecimal(
+          advSnapshot.previousAdvanceBalancePaise
+        ),
+        currentMonthAdvances: formatPaiseToDecimal(
+          advSnapshot.currentMonthAdvancesPaise
+        ),
+        availableAdvanceBalance: formatPaiseToDecimal(
+          advSnapshot.availableAdvanceBalancePaise
+        ),
+        advanceDeduction: formatPaiseToDecimal(autoDeductionPaise),
+        adjustmentTotal: "0.00",
+        netSalary: netSalaryFormatted,
+        paidAmount: "0.00",
+        remainingAmount: netSalaryFormatted,
+        status: "Draft",
+        reviewNotes: "",
+        generatedByUserId: params.actorUserId,
+        finalizedAt: null,
+        finalizedByUserId: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      data.payrolls.push(record);
+      generated.push(record);
+
+      data.auditLogs.push({
+        id: randomUUID(),
+        userId: params.actorUserId,
+        action: "PAYROLL_GENERATED",
+        entityType: "Payroll",
+        entityId: record.id,
+        details: {
+          payrollCode: record.payrollCode,
+          employeeCode: record.employeeCode,
+          periodKey: record.periodKey,
+          earnedSalary: record.earnedSalary,
+        },
+        ipAddress: params.ipAddress,
+        createdAt: nowIso,
+      });
+    }
+
+    if (generated.length === 0 && skippedExisting.length > 0) {
+      throw new WorkforceConflictError(
+        `Payroll has already been generated for all ${skippedExisting.length} eligible employee(s) in ${periodKey}.`
+      );
+    }
+
+    return {
+      generatedCount: generated.length,
+      skippedExistingCount: skippedExisting.length,
+      payrolls: generated,
+    };
+  });
+}
+
+export async function getPayrollDetails(payrollId: string) {
+  const data = await readJsonStore();
+  const rawPayroll = data.payrolls.find((p) => p.id === payrollId);
+  if (!rawPayroll) {
+    throw new WorkforceNotFoundError("Payroll record not found.");
+  }
+  const payroll = resolveDraftPayrollLiveAdvances(data, rawPayroll);
+
+  const employee =
+    data.employees.find((e) => e.id === payroll.employeeId) ?? null;
+  const payments = data.salaryPayments
+    .filter((sp) => sp.payrollId === payroll.id)
+    .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
+  const adjustments = data.payrollAdjustments
+    .filter((adj) => adj.payrollId === payroll.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  return {
+    payroll,
+    employee,
+    payments,
+    adjustments,
+  };
+}
+
+export async function reviewOrFinalizePayroll(params: {
+  payrollId: string;
+  input: {
+    action: "review" | "recalculate" | "finalize" | "setSalaryMode";
+    salaryMode?: SalaryCalculationMode;
+    advanceDeduction?: string;
+    reviewNotes?: string;
+    status?: "Draft" | "Under Review";
+  };
+  actorUserId: string;
+  ipAddress: string | null;
+}): Promise<JsonPayrollRecord> {
+  return mutateJsonStore((data) => {
+    const payroll = data.payrolls.find((p) => p.id === params.payrollId);
+    if (!payroll) {
+      throw new WorkforceNotFoundError("Payroll record not found.");
+    }
+
+    if (
+      payroll.status === "Finalized" ||
+      payroll.status === "Partially Paid" ||
+      payroll.status === "Paid"
+    ) {
+      throw new WorkforceRuleError(
+        `Payroll ${payroll.payrollCode} is locked (${payroll.status}). Use Controlled Adjustment to modify finalized payrolls.`
+      );
+    }
+
+    const employee = data.employees.find((e) => e.id === payroll.employeeId);
+    if (!employee) {
+      throw new WorkforceNotFoundError("Employee for payroll not found.");
+    }
+
+    if (params.input.action === "setSalaryMode" && !params.input.salaryMode) {
+      throw new WorkforceRuleError(
+        "Salary mode (Regular or Irregular) is required."
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const effectiveSalaryMode: SalaryCalculationMode =
+      params.input.salaryMode ??
+      payroll.salaryMode ??
+      employee.salaryMode ??
+      "Regular";
+
+    if (params.input.salaryMode) {
+      payroll.salaryMode = effectiveSalaryMode;
+      employee.salaryMode = effectiveSalaryMode;
+      employee.updatedAt = nowIso;
+    } else if (!payroll.salaryMode) {
+      payroll.salaryMode = effectiveSalaryMode;
+    }
+
+    const advSnapshot = computeMonthlyAdvanceSnapshotForEmployee({
+      data,
+      employeeId: payroll.employeeId,
+      year: payroll.year,
+      month: payroll.month,
+      excludePayrollId: payroll.id,
+    });
+
+    if (
+      params.input.action === "recalculate" ||
+      params.input.action === "setSalaryMode" ||
+      params.input.salaryMode !== undefined ||
+      payroll.status === "Draft"
+    ) {
+      const calc = calculateEmployeeMonthlySalary({
+        employee,
+        salaryHistory: data.employeeSalaryHistory.filter(
+          (s) => s.employeeId === employee.id
+        ),
+        attendance: data.attendance.filter((a) => a.employeeId === employee.id),
+        holidays: data.holidays,
+        year: payroll.year,
+        month: payroll.month,
+        salaryMode: effectiveSalaryMode,
+      });
+
+      payroll.employeeCode = employee.employeeCode;
+      payroll.employeeName = employee.fullName;
+      payroll.designation = employee.designation;
+      payroll.salaryMode = calc.salaryMode;
+      payroll.monthlySalary = calc.applicableMonthlySalary;
+      payroll.isProrated = calc.isProrated;
+      payroll.salaryPeriods = calc.salaryPeriods;
+      payroll.totalCalendarDays = calc.workingDaysSummary.totalCalendarDays;
+      payroll.sundays = calc.workingDaysSummary.sundays;
+      payroll.nonSundayHolidays = calc.workingDaysSummary.nonSundayHolidays;
+      payroll.sundayHolidays = calc.workingDaysSummary.sundayHolidays;
+      payroll.workingDays = calc.workingDaysSummary.workingDays;
+      payroll.presentDays = calc.presentDays;
+      payroll.halfDays = calc.halfDays;
+      payroll.paidLeaveDays = calc.paidLeaveDays;
+      payroll.unpaidLeaveDays = calc.unpaidLeaveDays;
+      payroll.absentDays = calc.absentDays;
+      payroll.payableDays = calc.payableDays;
+      payroll.dailySalary = calc.dailySalary;
+      payroll.earnedSalary = calc.earnedSalary;
+    }
+
+    // Always sync live advance balance while Draft / Under Review
+    payroll.previousAdvanceBalance = formatPaiseToDecimal(
+      advSnapshot.previousAdvanceBalancePaise
+    );
+    payroll.currentMonthAdvances = formatPaiseToDecimal(
+      advSnapshot.currentMonthAdvancesPaise
+    );
+    payroll.availableAdvanceBalance = formatPaiseToDecimal(
+      advSnapshot.availableAdvanceBalancePaise
+    );
+
+    const earnedPaise = parseMoneyToPaise(payroll.earnedSalary);
+    const maxAllowedByAdvance =
+      advSnapshot.availableAdvanceBalancePaise <
+      advSnapshot.globalRemainingUnallocatedPaise
+        ? advSnapshot.availableAdvanceBalancePaise
+        : advSnapshot.globalRemainingUnallocatedPaise;
+
+    let nextDeductionPaise: bigint;
+    if (params.input.advanceDeduction !== undefined) {
+      nextDeductionPaise = parseMoneyToPaise(params.input.advanceDeduction);
+    } else if (payroll.status === "Draft") {
+      nextDeductionPaise = computeDefaultAdvanceDeductionPaise({
+        earnedSalaryPaise: earnedPaise,
+        availableAdvanceBalancePaise: advSnapshot.availableAdvanceBalancePaise,
+        globalRemainingUnallocatedPaise:
+          advSnapshot.globalRemainingUnallocatedPaise,
+      });
+    } else {
+      const existingDeductionPaise = parseMoneyToPaise(payroll.advanceDeduction);
+      const maxCap =
+        maxAllowedByAdvance < earnedPaise ? maxAllowedByAdvance : earnedPaise;
+      nextDeductionPaise =
+        existingDeductionPaise < maxCap ? existingDeductionPaise : maxCap;
+    }
+
+    if (nextDeductionPaise > maxAllowedByAdvance) {
+      throw new WorkforceRuleError(
+        `Advance deduction (₹${formatPaiseToDecimal(nextDeductionPaise)}) cannot exceed available advance balance (₹${formatPaiseToDecimal(maxAllowedByAdvance)}).`
+      );
+    }
+
+    if (nextDeductionPaise > earnedPaise) {
+      throw new WorkforceRuleError(
+        `Advance deduction (₹${formatPaiseToDecimal(nextDeductionPaise)}) cannot exceed earned salary (₹${payroll.earnedSalary}) because net salary cannot be negative.`
+      );
+    }
+
+    const netPaise = earnedPaise - nextDeductionPaise;
+
+    payroll.advanceDeduction = formatPaiseToDecimal(nextDeductionPaise);
+    payroll.netSalary = formatPaiseToDecimal(netPaise);
+    payroll.remainingAmount = formatPaiseToDecimal(netPaise);
+
+    if (params.input.reviewNotes !== undefined) {
+      payroll.reviewNotes = params.input.reviewNotes.trim();
+    }
+
+    if (params.input.action === "finalize") {
+      payroll.status = "Finalized";
+      payroll.finalizedAt = nowIso;
+      payroll.finalizedByUserId = params.actorUserId;
+    } else if (params.input.status) {
+      payroll.status = params.input.status;
+    } else if (params.input.action === "review") {
+      payroll.status = "Under Review";
+    }
+
+    payroll.updatedAt = nowIso;
+
+    const auditAction =
+      params.input.action === "finalize"
+        ? "PAYROLL_FINALIZED"
+        : params.input.action === "setSalaryMode"
+          ? "PAYROLL_SALARY_MODE_UPDATED"
+          : params.input.action === "recalculate"
+            ? "PAYROLL_RECALCULATED"
+            : "PAYROLL_REVIEWED";
+
+    data.auditLogs.push({
+      id: randomUUID(),
+      userId: params.actorUserId,
+      action: auditAction,
+      entityType: "Payroll",
+      entityId: payroll.id,
+      details: {
+        payrollCode: payroll.payrollCode,
+        employeeCode: payroll.employeeCode,
+        periodKey: payroll.periodKey,
+        salaryMode: payroll.salaryMode,
+        earnedSalary: payroll.earnedSalary,
+        advanceDeduction: payroll.advanceDeduction,
+        netSalary: payroll.netSalary,
+        status: payroll.status,
+      },
+      ipAddress: params.ipAddress,
+      createdAt: nowIso,
+    });
+
+    return payroll;
+  });
+}
+
+export async function adjustFinalizedPayroll(params: {
+  payrollId: string;
+  input: {
+    adjustmentType: PayrollAdjustmentType;
+    amountDelta?: string;
+    newAdvanceDeduction?: string;
+    reason: string;
+  };
+  actorUserId: string;
+  ipAddress: string | null;
+}): Promise<{
+  payroll: JsonPayrollRecord;
+  adjustment: JsonPayrollAdjustmentRecord;
+}> {
+  return mutateJsonStore((data) => {
+    const payroll = data.payrolls.find((p) => p.id === params.payrollId);
+    if (!payroll) {
+      throw new WorkforceNotFoundError("Payroll record not found.");
+    }
+
+    if (payroll.status === "Draft" || payroll.status === "Under Review") {
+      throw new WorkforceRuleError(
+        "Draft and Under Review payrolls can be updated directly without creating a post-finalization adjustment."
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const earnedPaise = parseMoneyToPaise(payroll.earnedSalary);
+    const currentAdjTotalPaise = parseSignedMoneyToPaise(
+      payroll.adjustmentTotal
+    );
+    const currentDeductionPaise = parseMoneyToPaise(payroll.advanceDeduction);
+    const paidPaise = parseMoneyToPaise(payroll.paidAmount);
+    const previousNetSalary = payroll.netSalary;
+    const previousAdvanceDeduction = payroll.advanceDeduction;
+
+    if (params.input.adjustmentType === "Finalization Reversal") {
+      if (paidPaise > 0n) {
+        throw new WorkforceRuleError(
+          "Cannot reverse finalization because salary payments have already been recorded."
+        );
+      }
+
+      const adjustment: JsonPayrollAdjustmentRecord = {
+        id: randomUUID(),
+        payrollId: payroll.id,
+        employeeId: payroll.employeeId,
+        adjustmentType: "Finalization Reversal",
+        amountDelta: "0.00",
+        previousNetSalary,
+        newNetSalary: payroll.netSalary,
+        previousAdvanceDeduction,
+        newAdvanceDeduction: payroll.advanceDeduction,
+        reason: params.input.reason.trim(),
+        performedByUserId: params.actorUserId,
+        createdAt: nowIso,
+      };
+
+      payroll.status = "Under Review";
+      payroll.finalizedAt = null;
+      payroll.finalizedByUserId = null;
+      payroll.updatedAt = nowIso;
+
+      data.payrollAdjustments.push(adjustment);
+      data.auditLogs.push({
+        id: randomUUID(),
+        userId: params.actorUserId,
+        action: "PAYROLL_FINALIZATION_REVERSED",
+        entityType: "Payroll",
+        entityId: payroll.id,
+        details: {
+          payrollCode: payroll.payrollCode,
+          reason: adjustment.reason,
+        },
+        ipAddress: params.ipAddress,
+        createdAt: nowIso,
+      });
+
+      return { payroll, adjustment };
+    }
+
+    if (params.input.adjustmentType === "Earnings Adjustment") {
+      if (params.input.amountDelta === undefined) {
+        throw new WorkforceRuleError("Adjustment delta amount is required.");
+      }
+      const deltaPaise = parseSignedMoneyToPaise(params.input.amountDelta);
+      if (deltaPaise === 0n) {
+        throw new WorkforceRuleError("Adjustment delta cannot be zero.");
+      }
+
+      const nextAdjTotalPaise = currentAdjTotalPaise + deltaPaise;
+      const nextNetPaise =
+        earnedPaise - currentDeductionPaise + nextAdjTotalPaise;
+
+      if (nextNetPaise < 0n) {
+        throw new WorkforceRuleError(
+          "Adjustment cannot cause net salary to become negative."
+        );
+      }
+      if (nextNetPaise < paidPaise) {
+        throw new WorkforceRuleError(
+          `Adjustment cannot reduce net salary below already-paid amount (₹${payroll.paidAmount}).`
+        );
+      }
+
+      const nextRemainingPaise = nextNetPaise - paidPaise;
+      payroll.adjustmentTotal = formatPaiseToDecimal(nextAdjTotalPaise);
+      payroll.netSalary = formatPaiseToDecimal(nextNetPaise);
+      payroll.remainingAmount = formatPaiseToDecimal(nextRemainingPaise);
+      payroll.status =
+        nextRemainingPaise === 0n && paidPaise > 0n
+          ? "Paid"
+          : paidPaise > 0n
+            ? "Partially Paid"
+            : "Finalized";
+      payroll.updatedAt = nowIso;
+
+      const adjustment: JsonPayrollAdjustmentRecord = {
+        id: randomUUID(),
+        payrollId: payroll.id,
+        employeeId: payroll.employeeId,
+        adjustmentType: "Earnings Adjustment",
+        amountDelta: formatPaiseToDecimal(deltaPaise),
+        previousNetSalary,
+        newNetSalary: payroll.netSalary,
+        previousAdvanceDeduction,
+        newAdvanceDeduction: payroll.advanceDeduction,
+        reason: params.input.reason.trim(),
+        performedByUserId: params.actorUserId,
+        createdAt: nowIso,
+      };
+
+      data.payrollAdjustments.push(adjustment);
+      data.auditLogs.push({
+        id: randomUUID(),
+        userId: params.actorUserId,
+        action: "PAYROLL_ADJUSTED",
+        entityType: "Payroll",
+        entityId: payroll.id,
+        details: {
+          payrollCode: payroll.payrollCode,
+          adjustmentType: adjustment.adjustmentType,
+          amountDelta: adjustment.amountDelta,
+          newNetSalary: payroll.netSalary,
+        },
+        ipAddress: params.ipAddress,
+        createdAt: nowIso,
+      });
+
+      return { payroll, adjustment };
+    }
+
+    // Advance Deduction Adjustment
+    if (params.input.newAdvanceDeduction === undefined) {
+      throw new WorkforceRuleError("New advance deduction amount is required.");
+    }
+
+    const nextDeductionPaise = parseMoneyToPaise(
+      params.input.newAdvanceDeduction
+    );
+    const advSnapshot = computeMonthlyAdvanceSnapshotForEmployee({
+      data,
+      employeeId: payroll.employeeId,
+      year: payroll.year,
+      month: payroll.month,
+      excludePayrollId: payroll.id,
+    });
+    const maxAllowedByAdvance =
+      advSnapshot.availableAdvanceBalancePaise <
+      advSnapshot.globalRemainingUnallocatedPaise
+        ? advSnapshot.availableAdvanceBalancePaise
+        : advSnapshot.globalRemainingUnallocatedPaise;
+
+    if (nextDeductionPaise > maxAllowedByAdvance) {
+      throw new WorkforceRuleError(
+        `Advance deduction cannot exceed available advance balance (₹${formatPaiseToDecimal(maxAllowedByAdvance)}).`
+      );
+    }
+
+    const nextNetPaise =
+      earnedPaise + currentAdjTotalPaise - nextDeductionPaise;
+    if (nextNetPaise < 0n) {
+      throw new WorkforceRuleError(
+        "Advance deduction adjustment cannot make net salary negative."
+      );
+    }
+    if (nextNetPaise < paidPaise) {
+      throw new WorkforceRuleError(
+        `Advance deduction cannot reduce net salary below already-paid amount (₹${payroll.paidAmount}).`
+      );
+    }
+
+    const nextRemainingPaise = nextNetPaise - paidPaise;
+    payroll.advanceDeduction = formatPaiseToDecimal(nextDeductionPaise);
+    payroll.netSalary = formatPaiseToDecimal(nextNetPaise);
+    payroll.remainingAmount = formatPaiseToDecimal(nextRemainingPaise);
+    payroll.status =
+      nextRemainingPaise === 0n && paidPaise > 0n
+        ? "Paid"
+        : paidPaise > 0n
+          ? "Partially Paid"
+          : "Finalized";
+    payroll.updatedAt = nowIso;
+
+    const adjustment: JsonPayrollAdjustmentRecord = {
+      id: randomUUID(),
+      payrollId: payroll.id,
+      employeeId: payroll.employeeId,
+      adjustmentType: "Advance Deduction Adjustment",
+      amountDelta: formatPaiseToDecimal(
+        currentDeductionPaise - nextDeductionPaise
+      ),
+      previousNetSalary,
+      newNetSalary: payroll.netSalary,
+      previousAdvanceDeduction,
+      newAdvanceDeduction: payroll.advanceDeduction,
+      reason: params.input.reason.trim(),
+      performedByUserId: params.actorUserId,
+      createdAt: nowIso,
+    };
+
+    data.payrollAdjustments.push(adjustment);
+    data.auditLogs.push({
+      id: randomUUID(),
+      userId: params.actorUserId,
+      action: "PAYROLL_ADJUSTED",
+      entityType: "Payroll",
+      entityId: payroll.id,
+      details: {
+        payrollCode: payroll.payrollCode,
+        adjustmentType: adjustment.adjustmentType,
+        previousAdvanceDeduction,
+        newAdvanceDeduction: payroll.advanceDeduction,
+        newNetSalary: payroll.netSalary,
+      },
+      ipAddress: params.ipAddress,
+      createdAt: nowIso,
+    });
+
+    return { payroll, adjustment };
+  });
+}
+
+export async function recordSalaryPayment(params: {
+  input: {
+    payrollId: string;
+    paymentDate: string;
+    amount: string;
+    paymentMethod: CashTransferMethod;
+    referenceNumber: string;
+    notes: string;
+  };
+  actorUserId: string;
+  ipAddress: string | null;
+}): Promise<{
+  payment: JsonSalaryPaymentRecord;
+  payroll: JsonPayrollRecord;
+}> {
+  const amountPaise = parseMoneyToPaise(params.input.amount);
+  const trimmedRef = params.input.referenceNumber.trim();
+
+  return mutateJsonStore((data) => {
+    const payroll = data.payrolls.find((p) => p.id === params.input.payrollId);
+    if (!payroll) {
+      throw new WorkforceNotFoundError("Payroll record not found.");
+    }
+
+    if (payroll.status !== "Finalized" && payroll.status !== "Partially Paid") {
+      if (payroll.status === "Paid") {
+        throw new WorkforceRuleError(
+          `Payroll ${payroll.payrollCode} is already marked Paid.`
+        );
+      }
+      throw new WorkforceRuleError(
+        `Finalize payroll ${payroll.payrollCode} before recording salary payments.`
+      );
+    }
+
+    const remainingPaise = parseMoneyToPaise(payroll.remainingAmount);
+    if (remainingPaise <= 0n) {
+      throw new WorkforceRuleError(
+        `Payroll ${payroll.payrollCode} has no remaining balance payable.`
+      );
+    }
+    if (amountPaise > remainingPaise) {
+      throw new WorkforceRuleError(
+        `Payment amount (₹${formatPaiseToDecimal(amountPaise)}) exceeds remaining salary payable (₹${payroll.remainingAmount}).`
+      );
+    }
+
+    if (trimmedRef) {
+      const dupRef = data.salaryPayments.find(
+        (sp) => sp.referenceNumber.toLowerCase() === trimmedRef.toLowerCase()
+      );
+      if (dupRef) {
+        throw new WorkforceConflictError(
+          `Reference number "${trimmedRef}" is already used on payment ${dupRef.paymentCode}.`
+        );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const paymentCode = generateSequentialCode(
+      data.salaryPayments.map((sp) => sp.paymentCode),
+      "SAL"
+    );
+
+    const payment: JsonSalaryPaymentRecord = {
+      id: randomUUID(),
+      paymentCode,
+      payrollId: payroll.id,
+      employeeId: payroll.employeeId,
+      paymentDate: params.input.paymentDate,
+      amount: formatPaiseToDecimal(amountPaise),
+      paymentMethod: params.input.paymentMethod,
+      referenceNumber: trimmedRef,
+      notes: params.input.notes.trim(),
+      recordedByUserId: params.actorUserId,
+      createdAt: nowIso,
+    };
+
+    const nextPaidPaise = parseMoneyToPaise(payroll.paidAmount) + amountPaise;
+    const netPaise = parseMoneyToPaise(payroll.netSalary);
+    const nextRemainingPaise = netPaise - nextPaidPaise;
+    const nextStatus: PayrollStatus =
+      nextRemainingPaise === 0n ? "Paid" : "Partially Paid";
+
+    payroll.paidAmount = formatPaiseToDecimal(nextPaidPaise);
+    payroll.remainingAmount = formatPaiseToDecimal(nextRemainingPaise);
+    payroll.status = nextStatus;
+    payroll.updatedAt = nowIso;
+
+    data.salaryPayments.push(payment);
+    data.auditLogs.push({
+      id: randomUUID(),
+      userId: params.actorUserId,
+      action: "SALARY_PAYMENT_RECORDED",
+      entityType: "SalaryPayment",
+      entityId: payment.id,
+      details: {
+        paymentCode: payment.paymentCode,
+        payrollCode: payroll.payrollCode,
+        employeeCode: payroll.employeeCode,
+        amount: payment.amount,
+        remainingAmount: payroll.remainingAmount,
+        payrollStatus: payroll.status,
+      },
+      ipAddress: params.ipAddress,
+      createdAt: nowIso,
+    });
+
+    return { payment, payroll };
+  });
+}
