@@ -53,7 +53,6 @@ export async function generatePayrollExcelBuffer(params: {
     "Prorated",
     "Working Days",
     "Present",
-    "Half Days",
     "Paid Leave",
     "Absent / Unpaid",
     "Payable Days",
@@ -97,7 +96,6 @@ export async function generatePayrollExcelBuffer(params: {
       p.isProrated ? "Yes" : "No",
       p.workingDays,
       p.presentDays,
-      p.halfDays,
       p.paidLeaveDays,
       p.absentDays + p.unpaidLeaveDays,
       p.payableDays,
@@ -113,7 +111,6 @@ export async function generatePayrollExcelBuffer(params: {
 
   const totalsRow = sheet.addRow([
     "TOTAL",
-    "",
     "",
     "",
     "",

@@ -58,7 +58,7 @@ test("salary calculation engine verifies June 2026 prompt example and zero-worki
     },
   ];
 
-  // 20 Present + 2 Half Day + 1 Paid Leave + 1 Absent + 1 Unpaid Leave = 22 payable days
+  // 20 Present + 1 Paid Leave + 2 Absent + 1 Unpaid Leave
   const attendance = [
     ...Array.from({ length: 20 }, (_, i) => ({
       id: `p-${i}`,
@@ -71,20 +71,10 @@ test("salary calculation engine verifies June 2026 prompt example and zero-worki
       updatedAt: "",
     })),
     {
-      id: "hd-1",
+      id: "ab-0",
       employeeId: "e1",
       date: "2026-06-22",
-      status: "Half Day" as const,
-      notes: "",
-      recordedByUserId: null,
-      createdAt: "",
-      updatedAt: "",
-    },
-    {
-      id: "hd-2",
-      employeeId: "e1",
-      date: "2026-06-23",
-      status: "Half Day" as const,
+      status: "Absent" as const,
       notes: "",
       recordedByUserId: null,
       createdAt: "",
@@ -176,7 +166,7 @@ test("salary calculation engine verifies June 2026 prompt example and zero-worki
   assert.equal(fullRegularCalc.earnedSalary, "30000.00");
   assert.equal(fullRegularCalc.isProrated, false);
 
-  // Regular with 2 Half Days (-1) + 1 Absent (-1) + 1 Unpaid Leave (-1) = 27 payable days
+  // Regular with 2 Absent (-2) + 1 Unpaid Leave (-1) = 27 payable days
   const regularWithAbsences = calculateEmployeeMonthlySalary({
     employee: { monthlySalary: "30000.00", joiningDate: "2026-01-01" },
     salaryHistory: [],
@@ -189,7 +179,7 @@ test("salary calculation engine verifies June 2026 prompt example and zero-worki
   assert.equal(regularWithAbsences.payableDays, 27);
   assert.equal(regularWithAbsences.earnedSalary, "27000.00");
 
-  // Irregular strictly uses (monthlySalary / totalCalendarDays) × Present Days only (ignores Half Days & Paid Leave)
+  // Irregular strictly uses (monthlySalary / totalCalendarDays) × Present Days only (ignores Paid Leave)
   const irregularCalc = calculateEmployeeMonthlySalary({
     employee: { monthlySalary: "30000.00", joiningDate: "2026-01-01" },
     salaryHistory: [],
@@ -292,7 +282,7 @@ test("salary calculation engine handles mid-month effective-date proration witho
   ];
 
   // Before July 16: 10 Present days + 1 Government Holiday mark on July 15 (must count 0 extra days!)
-  // From July 16: 12 Present days + 2 Half Days = 13 payable days
+  // From July 16: 12 Present days + 1 Absent
   const attendance = [
     ...["01", "02", "03", "04", "06", "07", "08", "09", "10", "11"].map(
       (d) => ({
@@ -340,20 +330,10 @@ test("salary calculation engine handles mid-month effective-date proration witho
       updatedAt: "",
     })),
     {
-      id: "h-30",
+      id: "ab-30",
       employeeId: "emp-prorated",
       date: "2026-07-30",
-      status: "Half Day" as const,
-      notes: "",
-      recordedByUserId: null,
-      createdAt: "",
-      updatedAt: "",
-    },
-    {
-      id: "h-31",
-      employeeId: "emp-prorated",
-      date: "2026-07-31",
-      status: "Half Day" as const,
+      status: "Absent" as const,
       notes: "",
       recordedByUserId: null,
       createdAt: "",
@@ -373,7 +353,7 @@ test("salary calculation engine handles mid-month effective-date proration witho
 
   assert.equal(regularProrated.isProrated, true);
   assert.equal(regularProrated.salaryPeriods.length, 2);
-  // Period 1: 15 days (no absences) = ₹15,000.00; Period 2: 16 - (2 * 0.5 Half Days) = 15 days = ₹18,000.00
+  // Period 1: 15 days (no absences) = ₹15,000.00; Period 2: 16 - 1 Absent = 15 days = ₹18,000.00
   assert.equal(regularProrated.salaryPeriods[0].earnedSalary, "15000.00");
   assert.equal(regularProrated.salaryPeriods[1].earnedSalary, "18000.00");
   assert.equal(regularProrated.payableDays, 30);
@@ -388,7 +368,7 @@ test("salary calculation engine handles mid-month effective-date proration witho
     month: 7,
     salaryMode: "Irregular",
   });
-  // Irregular: 10 Present × ₹1,000 + 12 Present × ₹1,200 (ignoring 2 Half Days and holiday)
+  // Irregular: 10 Present × ₹1,000 + 12 Present × ₹1,200 (ignoring holiday & absent)
   assert.equal(irregularProrated.salaryPeriods[0].earnedSalary, "10000.00");
   assert.equal(irregularProrated.salaryPeriods[1].earnedSalary, "14400.00");
   assert.equal(irregularProrated.payableDays, 22);

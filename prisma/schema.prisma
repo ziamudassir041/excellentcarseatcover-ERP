@@ -8,16 +8,25 @@ datasource db {
 }
 
 model User {
-  id                  String               @id @default(cuid())
-  name                String
-  email               String               @unique
-  passwordHash        String
-  isActive            Boolean              @default(true)
-  createdAt           DateTime             @default(now())
-  updatedAt           DateTime             @updatedAt
-  sessions            Session[]
-  passwordResetTokens PasswordResetToken[]
-  auditLogs           AuditLog[]
+  id                   String                  @id @default(cuid())
+  name                 String
+  email                String                  @unique
+  passwordHash         String
+  isActive             Boolean                 @default(true)
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+  sessions             Session[]
+  passwordResetTokens  PasswordResetToken[]
+  auditLogs            AuditLog[]
+  salaryHistoryChanges EmployeeSalaryHistory[] @relation("SalaryHistoryChangedBy")
+  recordedAttendance   Attendance[]            @relation("AttendanceRecordedBy")
+  recordedAdvances     Advance[]               @relation("AdvanceRecordedBy")
+  reversedAdvances     Advance[]               @relation("AdvanceReversedBy")
+  performedAdvanceAdjs AdvanceAdjustment[]     @relation("AdvanceAdjustmentPerformedBy")
+  generatedPayrolls    Payroll[]               @relation("PayrollGeneratedBy")
+  finalizedPayrolls    Payroll[]               @relation("PayrollFinalizedBy")
+  performedPayrollAdjs PayrollAdjustment[]     @relation("PayrollAdjustmentPerformedBy")
+  recordedPayments     SalaryPayment[]         @relation("SalaryPaymentRecordedBy")
 
   @@index([isActive])
   @@map("users")
@@ -68,4 +77,225 @@ model AuditLog {
   @@index([entityType, entityId])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+model Employee {
+  id                 String                  @id @default(cuid())
+  employeeCode       String                  @unique
+  fullName           String
+  phone              String
+  address            String                  @default("")
+  joiningDate        String                  @db.VarChar(10)
+  designation        String
+  monthlySalary      Decimal                 @db.Decimal(12, 2)
+  paymentMethod      String
+  salaryMode         String                  @default("Regular")
+  status             String                  @default("Active")
+  notes              String                  @default("")
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  salaryHistory      EmployeeSalaryHistory[]
+  attendance         Attendance[]
+  advances           Advance[]
+  advanceAdjustments AdvanceAdjustment[]
+  payrolls           Payroll[]
+  payrollAdjustments PayrollAdjustment[]
+  salaryPayments     SalaryPayment[]
+
+  @@index([status])
+  @@index([fullName])
+  @@map("employees")
+}
+
+model EmployeeSalaryHistory {
+  id              String   @id @default(cuid())
+  employeeId      String
+  employee        Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  previousSalary  Decimal? @db.Decimal(12, 2)
+  newSalary       Decimal  @db.Decimal(12, 2)
+  effectiveDate   String   @db.VarChar(10)
+  reason          String   @default("")
+  changedByUserId String?
+  changedBy       User?    @relation("SalaryHistoryChangedBy", fields: [changedByUserId], references: [id], onDelete: SetNull)
+  createdAt       DateTime @default(now())
+
+  @@index([employeeId, effectiveDate])
+  @@index([createdAt])
+  @@map("employee_salary_history")
+}
+
+model Attendance {
+  id               String   @id @default(cuid())
+  employeeId       String
+  employee         Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  date             String   @db.VarChar(10)
+  status           String
+  notes            String   @default("")
+  recordedByUserId String?
+  recordedBy       User?    @relation("AttendanceRecordedBy", fields: [recordedByUserId], references: [id], onDelete: SetNull)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([employeeId, date])
+  @@index([date])
+  @@index([employeeId, date])
+  @@map("attendance")
+}
+
+model Holiday {
+  id          String   @id @default(cuid())
+  name        String
+  date        String   @unique @db.VarChar(10)
+  type        String
+  description String   @default("")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("holidays")
+}
+
+model Advance {
+  id               String              @id @default(cuid())
+  advanceCode      String              @unique
+  employeeId       String
+  employee         Employee            @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  advanceDate      String              @db.VarChar(10)
+  originalAmount   Decimal             @db.Decimal(12, 2)
+  amount           Decimal             @db.Decimal(12, 2)
+  paymentMethod    String
+  referenceNumber  String              @default("")
+  reason           String              @default("")
+  status           String              @default("Active")
+  recordedByUserId String
+  recordedBy       User                @relation("AdvanceRecordedBy", fields: [recordedByUserId], references: [id], onDelete: Restrict)
+  reversedAt       DateTime?
+  reversedByUserId String?
+  reversedBy       User?               @relation("AdvanceReversedBy", fields: [reversedByUserId], references: [id], onDelete: SetNull)
+  reversalReason   String?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  adjustments      AdvanceAdjustment[]
+
+  @@index([employeeId, advanceDate])
+  @@index([advanceDate])
+  @@index([status])
+  @@map("advances")
+}
+
+model AdvanceAdjustment {
+  id                String   @id @default(cuid())
+  advanceId         String
+  advance           Advance  @relation(fields: [advanceId], references: [id], onDelete: Restrict)
+  employeeId        String
+  employee          Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  adjustmentType    String
+  previousAmount    Decimal  @db.Decimal(12, 2)
+  newAmount         Decimal  @db.Decimal(12, 2)
+  reason            String   @default("")
+  performedByUserId String
+  performedBy       User     @relation("AdvanceAdjustmentPerformedBy", fields: [performedByUserId], references: [id], onDelete: Restrict)
+  createdAt         DateTime @default(now())
+
+  @@index([advanceId])
+  @@index([employeeId])
+  @@map("advance_adjustments")
+}
+
+model Payroll {
+  id                      String              @id @default(cuid())
+  payrollCode             String              @unique
+  employeeId              String
+  employee                Employee            @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  employeeCode            String
+  employeeName            String
+  designation             String
+  year                    Int
+  month                   Int
+  periodKey               String              @db.VarChar(7)
+  salaryMode              String              @default("Regular")
+  monthlySalary           Decimal             @db.Decimal(12, 2)
+  isProrated              Boolean             @default(false)
+  salaryPeriods           Json
+  totalCalendarDays       Int
+  sundays                 Int
+  nonSundayHolidays       Int
+  sundayHolidays          Int
+  workingDays             Int
+  presentDays             Int
+  halfDays                Int                 @default(0)
+  paidLeaveDays           Int
+  unpaidLeaveDays         Int
+  absentDays              Int
+  payableDays             Int
+  dailySalary             Decimal             @db.Decimal(12, 2)
+  earnedSalary            Decimal             @db.Decimal(12, 2)
+  previousAdvanceBalance  Decimal             @db.Decimal(12, 2)
+  currentMonthAdvances    Decimal             @db.Decimal(12, 2)
+  availableAdvanceBalance Decimal             @db.Decimal(12, 2)
+  advanceDeduction        Decimal             @db.Decimal(12, 2)
+  adjustmentTotal         Decimal             @db.Decimal(12, 2)
+  netSalary               Decimal             @db.Decimal(12, 2)
+  paidAmount              Decimal             @db.Decimal(12, 2)
+  remainingAmount         Decimal             @db.Decimal(12, 2)
+  status                  String              @default("Draft")
+  reviewNotes             String              @default("")
+  generatedByUserId       String
+  generatedBy             User                @relation("PayrollGeneratedBy", fields: [generatedByUserId], references: [id], onDelete: Restrict)
+  finalizedAt             DateTime?
+  finalizedByUserId       String?
+  finalizedBy             User?               @relation("PayrollFinalizedBy", fields: [finalizedByUserId], references: [id], onDelete: SetNull)
+  createdAt               DateTime            @default(now())
+  updatedAt               DateTime            @updatedAt
+  adjustments             PayrollAdjustment[]
+  payments                SalaryPayment[]
+
+  @@unique([employeeId, periodKey])
+  @@index([periodKey])
+  @@index([year, month])
+  @@index([status])
+  @@map("payrolls")
+}
+
+model PayrollAdjustment {
+  id                       String   @id @default(cuid())
+  payrollId                String
+  payroll                  Payroll  @relation(fields: [payrollId], references: [id], onDelete: Restrict)
+  employeeId               String
+  employee                 Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  adjustmentType           String
+  amountDelta              Decimal  @db.Decimal(12, 2)
+  previousNetSalary        Decimal  @db.Decimal(12, 2)
+  newNetSalary             Decimal  @db.Decimal(12, 2)
+  previousAdvanceDeduction Decimal  @db.Decimal(12, 2)
+  newAdvanceDeduction      Decimal  @db.Decimal(12, 2)
+  reason                   String
+  performedByUserId        String
+  performedBy              User     @relation("PayrollAdjustmentPerformedBy", fields: [performedByUserId], references: [id], onDelete: Restrict)
+  createdAt                DateTime @default(now())
+
+  @@index([payrollId])
+  @@index([employeeId])
+  @@map("payroll_adjustments")
+}
+
+model SalaryPayment {
+  id               String   @id @default(cuid())
+  paymentCode      String   @unique
+  payrollId        String
+  payroll          Payroll  @relation(fields: [payrollId], references: [id], onDelete: Restrict)
+  employeeId       String
+  employee         Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  paymentDate      String   @db.VarChar(10)
+  amount           Decimal  @db.Decimal(12, 2)
+  paymentMethod    String
+  referenceNumber  String   @default("")
+  notes            String   @default("")
+  recordedByUserId String
+  recordedBy       User     @relation("SalaryPaymentRecordedBy", fields: [recordedByUserId], references: [id], onDelete: Restrict)
+  createdAt        DateTime @default(now())
+
+  @@index([payrollId])
+  @@index([employeeId])
+  @@index([paymentDate])
+  @@map("salary_payments")
 }

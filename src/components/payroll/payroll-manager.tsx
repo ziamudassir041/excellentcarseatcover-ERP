@@ -888,10 +888,7 @@ export function PayrollManager({
                             <p className="text-[11px] font-normal text-muted-foreground">
                               {salaryMode === "Irregular"
                                 ? `${formatINR(p.dailySalary)}/day × ${p.presentDays}d`
-                                : p.absentDays +
-                                      p.unpaidLeaveDays +
-                                      p.halfDays ===
-                                    0
+                                : p.absentDays + p.unpaidLeaveDays === 0
                                   ? "Full month"
                                   : `${formatINR(p.dailySalary)}/day × ${p.payableDays}d`}
                             </p>

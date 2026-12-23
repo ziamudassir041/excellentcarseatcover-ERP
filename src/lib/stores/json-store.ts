@@ -85,7 +85,6 @@ export interface JsonSalaryHistoryRecord {
 export type AttendanceStatus =
   | "Present"
   | "Absent"
-  | "Half Day"
   | "Paid Leave"
   | "Unpaid Leave"
   | "Sunday / Weekly Off"

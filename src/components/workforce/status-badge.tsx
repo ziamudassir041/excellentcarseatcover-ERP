@@ -21,8 +21,6 @@ export function AttendanceStatusBadge({ status }: { status: AttendanceStatus }) 
       return <Badge variant="success">Present</Badge>;
     case "Absent":
       return <Badge variant="destructive">Absent</Badge>;
-    case "Half Day":
-      return <Badge variant="warning">Half Day</Badge>;
     case "Paid Leave":
       return <Badge variant="default">Paid Leave</Badge>;
     case "Unpaid Leave":

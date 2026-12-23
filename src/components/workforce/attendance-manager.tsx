@@ -92,7 +92,6 @@ interface DailyAttendancePayload {
     totalActiveEmployees: number;
     present: number;
     absent: number;
-    halfDay: number;
     paidLeave: number;
     unpaidLeave: number;
     sundayOff: number;
@@ -437,7 +436,7 @@ export function AttendanceManager({
             <StatCard
               title="Present"
               value={dailyData.summary.present}
-              subtitle={`${dailyData.summary.halfDay} half day(s)`}
+              subtitle="Employees marked present"
               icon={CalendarCheck2}
               tone="success"
             />
@@ -464,7 +463,7 @@ export function AttendanceManager({
                   Sunday Detected ({dailyData.date}) — Weekly Off
                 </p>
                 <p className="text-xs mt-0.5">
-                  Sundays are unpaid weekly holidays automatically excluded from working days. Working-day statuses (Present/Absent/Half Day/Leave) are disabled on Sundays.
+                  Sundays are unpaid weekly holidays automatically excluded from working days. Working-day statuses (Present/Absent/Leave) are disabled on Sundays.
                 </p>
               </div>
             </div>
@@ -710,15 +709,6 @@ export function AttendanceManager({
                                   size="sm"
                                   variant="outline"
                                   onClick={() =>
-                                    void quickMark(employee, "Half Day")
-                                  }
-                                >
-                                  Half Day
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() =>
                                     void quickMark(employee, "Absent")
                                   }
                                 >
@@ -859,15 +849,6 @@ export function AttendanceManager({
                                         size="sm"
                                         variant="outline"
                                         onClick={() =>
-                                          void quickMark(employee, "Half Day")
-                                        }
-                                      >
-                                        Half Day
-                                      </Button>
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() =>
                                           void quickMark(employee, "Absent")
                                         }
                                       >
@@ -965,7 +946,7 @@ export function AttendanceManager({
                   {MONTH_NAMES[month - 1]} {year}
                 </CardTitle>
                 <CardDescription>
-                  Payable Days = Present + (Half Days × 0.5) + Paid Leave. Daily Salary = Monthly Salary / Working Days.
+                  Payable Days = Present + Paid Leave. Daily Salary = Monthly Salary / Calendar Days.
                 </CardDescription>
               </div>
               <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
@@ -1077,10 +1058,6 @@ export function AttendanceManager({
                               <p className="font-medium">{summary.presentDays}</p>
                             </div>
                             <div>
-                              <span className="text-muted-foreground">Half</span>
-                              <p className="font-medium">{summary.halfDays}</p>
-                            </div>
-                            <div>
                               <span className="text-muted-foreground">
                                 Paid Leave
                               </span>
@@ -1137,7 +1114,6 @@ export function AttendanceManager({
                         <TableRow>
                           <TableHead>Employee</TableHead>
                           <TableHead>Present</TableHead>
-                          <TableHead>Half</TableHead>
                           <TableHead>Paid Leave</TableHead>
                           <TableHead>Unpaid</TableHead>
                           <TableHead>Absent</TableHead>
@@ -1170,7 +1146,6 @@ export function AttendanceManager({
                                 </div>
                               </TableCell>
                               <TableCell>{summary.presentDays}</TableCell>
-                              <TableCell>{summary.halfDays}</TableCell>
                               <TableCell>{summary.paidLeaveDays}</TableCell>
                               <TableCell>{summary.unpaidLeaveDays}</TableCell>
                               <TableCell>{summary.absentDays}</TableCell>

@@ -80,14 +80,12 @@ test("working days and decimal-safe salary preview match ERP formulas without Su
   assert.equal(workingSummary.nonSundayHolidays, 2);
   assert.equal(workingSummary.workingDays, 25);
 
-  // Build 22 Present + 2 Half Day + 1 Paid Leave + 1 Unpaid Leave + 1 Absent
+  // Build 23 Present + 1 Paid Leave + 1 Unpaid Leave + 1 Absent
   const records = [
-    ...Array.from({ length: 22 }, (_, i) => ({
+    ...Array.from({ length: 23 }, (_, i) => ({
       date: `2026-07-${String(i + 1).padStart(2, "0")}`,
       status: "Present" as const,
     })),
-    { date: "2026-07-23", status: "Half Day" as const },
-    { date: "2026-07-24", status: "Half Day" as const },
     { date: "2026-07-25", status: "Paid Leave" as const },
     { date: "2026-07-27", status: "Unpaid Leave" as const },
     { date: "2026-07-28", status: "Absent" as const },
@@ -95,8 +93,8 @@ test("working days and decimal-safe salary preview match ERP formulas without Su
   ];
 
   const attendanceSummary = summarizeEmployeeMonthAttendance(records, 2026, 7);
-  assert.equal(attendanceSummary.presentDays, 22);
-  assert.equal(attendanceSummary.halfDays, 2);
+  assert.equal(attendanceSummary.presentDays, 23);
+  assert.equal(attendanceSummary.halfDays, 0);
   assert.equal(attendanceSummary.paidLeaveDays, 1);
   assert.equal(attendanceSummary.unpaidLeaveDays, 1);
   assert.equal(attendanceSummary.absentDays, 1);
@@ -367,7 +365,7 @@ test("Phase 2 services persist employees, salary history, holidays, and attendan
           input: {
             employeeId: emp1.employee.id,
             date: "2026-07-01",
-            status: "Half Day",
+            status: "Paid Leave",
             notes: "",
           },
           actorUserId: authUser.user.id,
@@ -379,7 +377,7 @@ test("Phase 2 services persist employees, salary history, holidays, and attendan
     // Edit existing attendance record
     await updateAttendanceRecord({
       attendanceId: att1.id,
-      input: { status: "Half Day", notes: "Left at lunch" },
+      input: { status: "Paid Leave", notes: "Approved leave" },
       actorUserId: authUser.user.id,
       ipAddress: "127.0.0.1",
     });
@@ -473,8 +471,8 @@ test("Phase 2 services persist employees, salary history, holidays, and attendan
       (e) => e.employee.id === emp1.employee.id
     );
     assert.ok(emp1Monthly);
-    // 2026-07-01 (Half Day) + 2026-07-02 (Present) = 1.5 payable days
-    assert.equal(emp1Monthly.summary.payableDays, 1.5);
+    // 2026-07-01 (Paid Leave) + 2026-07-02 (Present) = 2 payable days
+    assert.equal(emp1Monthly.summary.payableDays, 2);
     assert.ok(
       await hashPassword("check") // sanity check Phase 1 crypto undisturbed
     );

@@ -108,7 +108,7 @@ export function generatePayslipPdfBuffer(
     y + 13
   );
   doc.text(
-    `Present: ${payroll.presentDays}   |   Half Days: ${payroll.halfDays}   |   Paid Leave: ${payroll.paidLeaveDays}   |   Unpaid Leave: ${payroll.unpaidLeaveDays}   |   Absent: ${payroll.absentDays}`,
+    `Present: ${payroll.presentDays}   |   Paid Leave: ${payroll.paidLeaveDays}   |   Unpaid Leave: ${payroll.unpaidLeaveDays}   |   Absent: ${payroll.absentDays}`,
     18,
     y + 19
   );

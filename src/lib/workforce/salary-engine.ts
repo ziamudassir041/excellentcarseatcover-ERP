@@ -174,8 +174,8 @@ export function resolveMonthSalarySegments(params: {
 /**
  * Calculates an employee's monthly salary using historical salary effective dates
  * and integer-paise arithmetic:
- * - Regular: full calendar month (including Sundays and paid holidays), deducting only Absent (1), Unpaid Leave (1), and Half Day (0.5) using monthlySalary / totalCalendarDays.
- * - Irregular: strictly (monthlySalary / totalCalendarDays) × Present Days only (ignoring Half Days and Paid Leave).
+ * - Regular: full calendar month (including Sundays and paid holidays), deducting only Absent (1) and Unpaid Leave (1) using monthlySalary / totalCalendarDays.
+ * - Irregular: strictly (monthlySalary / totalCalendarDays) × Present Days only (ignoring Paid Leave).
  */
 export function calculateEmployeeMonthlySalary(params: {
   employee: Pick<
@@ -247,7 +247,7 @@ export function calculateEmployeeMonthlySalary(params: {
 
   for (const seg of resolvedSegments) {
     let presentDays = 0;
-    let halfDays = 0;
+    const halfDays = 0;
     let paidLeaveDays = 0;
     let unpaidLeaveDays = 0;
     let absentDays = 0;
@@ -259,9 +259,6 @@ export function calculateEmployeeMonthlySalary(params: {
       switch (rec.status) {
         case "Present":
           presentDays += 1;
-          break;
-        case "Half Day":
-          halfDays += 1;
           break;
         case "Paid Leave":
           paidLeaveDays += 1;
@@ -293,9 +290,8 @@ export function calculateEmployeeMonthlySalary(params: {
       // Strictly Present Days only (monthlySalary / totalCalendarDays * presentDays)
       payableHalfDayUnits = presentDays * 2;
     } else {
-      // Regular: full calendar period including Sundays & holidays, deducting Absent/Unpaid/Half Days
-      const deductHalfUnits =
-        absentDays * 2 + unpaidLeaveDays * 2 + halfDays * 1;
+      // Regular: full calendar period including Sundays & holidays, deducting only Absent and Unpaid Leave
+      const deductHalfUnits = absentDays * 2 + unpaidLeaveDays * 2;
       payableHalfDayUnits = Math.max(
         0,
         segmentCalendarDays * 2 - deductHalfUnits

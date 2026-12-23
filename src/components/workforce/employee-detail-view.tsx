@@ -451,17 +451,11 @@ export function EmployeeDetailView({
               </Table>
             ) : null}
 
-            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
               <div className="rounded border border-border px-2.5 py-2">
                 <span className="text-muted-foreground">Present:</span>{" "}
                 <strong className="text-foreground">
                   {monthOverview.attendanceSummary.presentDays}
-                </strong>
-              </div>
-              <div className="rounded border border-border px-2.5 py-2">
-                <span className="text-muted-foreground">Half Day:</span>{" "}
-                <strong className="text-foreground">
-                  {monthOverview.attendanceSummary.halfDays}
                 </strong>
               </div>
               <div className="rounded border border-border px-2.5 py-2">

@@ -271,7 +271,7 @@ export function summarizeEmployeeMonthAttendance(
   const prefix = getMonthPrefix(year, month);
   let presentDays = 0;
   let absentDays = 0;
-  let halfDays = 0;
+  const halfDays = 0;
   let paidLeaveDays = 0;
   let unpaidLeaveDays = 0;
   let sundayOffDays = 0;
@@ -286,9 +286,6 @@ export function summarizeEmployeeMonthAttendance(
         break;
       case "Absent":
         absentDays += 1;
-        break;
-      case "Half Day":
-        halfDays += 1;
         break;
       case "Paid Leave":
         paidLeaveDays += 1;
@@ -305,10 +302,8 @@ export function summarizeEmployeeMonthAttendance(
     }
   }
 
-  // Integer half-day units prevent float drift: Present=2, Half Day=1, Paid Leave=2.
-  const payableHalfDayUnits =
-    presentDays * 2 + halfDays * 1 + paidLeaveDays * 2;
-  const payableDays = payableHalfDayUnits / 2;
+  const payableDays = presentDays + paidLeaveDays;
+  const payableHalfDayUnits = payableDays * 2;
 
   return {
     presentDays,
@@ -372,7 +367,6 @@ export function calculateEmployeeMonthlySalaryPreview(params: {
 export const ATTENDANCE_STATUS_OPTIONS: readonly AttendanceStatus[] = [
   "Present",
   "Absent",
-  "Half Day",
   "Paid Leave",
   "Unpaid Leave",
   "Sunday / Weekly Off",
@@ -382,7 +376,6 @@ export const ATTENDANCE_STATUS_OPTIONS: readonly AttendanceStatus[] = [
 export const WORKING_DAY_MARK_STATUSES: readonly AttendanceStatus[] = [
   "Present",
   "Absent",
-  "Half Day",
   "Paid Leave",
   "Unpaid Leave",
 ];

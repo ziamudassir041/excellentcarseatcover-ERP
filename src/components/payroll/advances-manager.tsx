@@ -729,7 +729,6 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
                       <TableHead>Advance ID</TableHead>
                       <TableHead>Amount</TableHead>
                       <TableHead>Method</TableHead>
-                      <TableHead>Reason</TableHead>
                       <TableHead>Status</TableHead>
                       <TableHead className="text-right">Action</TableHead>
                     </TableRow>
@@ -754,16 +753,15 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
                         <TableCell className="text-xs">
                           {adv.paymentMethod}
                         </TableCell>
-                        <TableCell className="max-w-44 text-xs text-muted-foreground">
-                          <p className="truncate">{adv.reason}</p>
-                          {adv.adjustments.length > 0 ? (
-                            <p className="text-[11px] text-warning">
-                              {adv.adjustments.length} audit adjustment(s)
-                            </p>
-                          ) : null}
-                        </TableCell>
                         <TableCell>
-                          <AdvanceStatusBadge status={adv.status} />
+                          <div className="space-y-1">
+                            <AdvanceStatusBadge status={adv.status} />
+                            {adv.adjustments.length > 0 ? (
+                              <p className="text-[11px] text-warning">
+                                {adv.adjustments.length} audit adjustment(s)
+                              </p>
+                            ) : null}
+                          </div>
                         </TableCell>
                         <TableCell className="text-right">
                           {adv.status !== "Reversed" ? (

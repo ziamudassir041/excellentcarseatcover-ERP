@@ -45,7 +45,6 @@ export const EMPLOYEE_STATUSES = ["Active", "Inactive"] as const;
 export const ATTENDANCE_STATUSES = [
   "Present",
   "Absent",
-  "Half Day",
   "Paid Leave",
   "Unpaid Leave",
   "Sunday / Weekly Off",
