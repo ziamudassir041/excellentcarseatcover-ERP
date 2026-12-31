@@ -194,7 +194,7 @@ test("salary calculation engine verifies June 2026 prompt example and zero-worki
   assert.equal(irregularCalc.payableDays, 20);
   assert.equal(irregularCalc.earnedSalary, "20000.00");
 
-  // Irregular in Dec 2026 (31 days): ₹20,000 / 31 = ₹645.16/day × 2 Present = ₹1,290.32
+  // Irregular in Dec 2026 (31 calendar days): always divided by 30 -> ₹20,000 / 30 = ₹666.67/day × 2 Present = ₹1,333.33
   const decIrregular = calculateEmployeeMonthlySalary({
     employee: { monthlySalary: "20000.00", joiningDate: "2026-01-01" },
     salaryHistory: [],
@@ -225,9 +225,87 @@ test("salary calculation engine verifies June 2026 prompt example and zero-worki
     month: 12,
     salaryMode: "Irregular",
   });
-  assert.equal(decIrregular.dailySalary, "645.16");
+  assert.equal(decIrregular.workingDaysSummary.totalCalendarDays, 31);
+  assert.equal(decIrregular.dailySalary, "666.67");
   assert.equal(decIrregular.payableDays, 2);
-  assert.equal(decIrregular.earnedSalary, "1290.32");
+  assert.equal(decIrregular.earnedSalary, "1333.33");
+
+  // Regular in Dec 2026 (31 calendar days): base 30 days -> 0 Absent = 30/30 full salary, 1 Absent = 29/30
+  const decRegularFull = calculateEmployeeMonthlySalary({
+    employee: { monthlySalary: "22500.00", joiningDate: "2026-01-01" },
+    salaryHistory: [],
+    attendance: [],
+    holidays: [],
+    year: 2026,
+    month: 12,
+    salaryMode: "Regular",
+  });
+  assert.equal(decRegularFull.dailySalary, "750.00");
+  assert.equal(decRegularFull.payableDays, 30);
+  assert.equal(decRegularFull.earnedSalary, "22500.00");
+
+  const decRegularOneAbsent = calculateEmployeeMonthlySalary({
+    employee: { monthlySalary: "22500.00", joiningDate: "2026-01-01" },
+    salaryHistory: [],
+    attendance: [
+      {
+        id: "dec-ab-1",
+        employeeId: "e1",
+        date: "2026-12-18",
+        status: "Absent",
+        notes: "",
+        recordedByUserId: null,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ],
+    holidays: [],
+    year: 2026,
+    month: 12,
+    salaryMode: "Regular",
+  });
+  assert.equal(decRegularOneAbsent.dailySalary, "750.00");
+  assert.equal(decRegularOneAbsent.payableDays, 29);
+  assert.equal(decRegularOneAbsent.earnedSalary, "21750.00");
+
+  // Feb 2026 (28 calendar days): Regular full = 30/30 (₹30,000), Irregular = monthlySalary / 30 × Present Days
+  const febRegular = calculateEmployeeMonthlySalary({
+    employee: { monthlySalary: "30000.00", joiningDate: "2026-01-01" },
+    salaryHistory: [],
+    attendance: [],
+    holidays: [],
+    year: 2026,
+    month: 2,
+    salaryMode: "Regular",
+  });
+  assert.equal(febRegular.workingDaysSummary.totalCalendarDays, 28);
+  assert.equal(febRegular.dailySalary, "1000.00");
+  assert.equal(febRegular.payableDays, 30);
+  assert.equal(febRegular.earnedSalary, "30000.00");
+
+  const febIrregular = calculateEmployeeMonthlySalary({
+    employee: { monthlySalary: "30000.00", joiningDate: "2026-01-01" },
+    salaryHistory: [],
+    attendance: [
+      {
+        id: "feb-1",
+        employeeId: "e1",
+        date: "2026-02-02",
+        status: "Present",
+        notes: "",
+        recordedByUserId: null,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ],
+    holidays: [],
+    year: 2026,
+    month: 2,
+    salaryMode: "Irregular",
+  });
+  assert.equal(febIrregular.dailySalary, "1000.00");
+  assert.equal(febIrregular.payableDays, 1);
+  assert.equal(febIrregular.earnedSalary, "1000.00");
 
   // Pre-joining future month protection (0 payable / 0 earned when joining in future)
   const preJoinCalc = calculateEmployeeMonthlySalary({
@@ -256,14 +334,15 @@ test("salary calculation engine handles mid-month effective-date proration witho
     },
   ];
 
-  // July 2026: 31 days; Period 1 (07-01..07-15 = 15 days): ₹31,000 (₹1,000/day)
-  // Period 2 (07-16..07-31 = 16 days): ₹37,200 (₹1,200/day)
+  // July 2026: 31 calendar days mapped onto 30-day salary basis ->
+  // Period 1 (07-01..07-15 -> 15 basis days): ₹30,000 (₹1,000/day)
+  // Period 2 (07-16..07-31 -> 15 basis days): ₹36,000 (₹1,200/day)
   const salaryHistory = [
     {
       id: "s1",
       employeeId: "emp-prorated",
       previousSalary: null,
-      newSalary: "31000.00",
+      newSalary: "30000.00",
       effectiveDate: "2026-01-01",
       reason: "Initial",
       changedByUserId: null,
@@ -272,8 +351,8 @@ test("salary calculation engine handles mid-month effective-date proration witho
     {
       id: "s2",
       employeeId: "emp-prorated",
-      previousSalary: "31000.00",
-      newSalary: "37200.00",
+      previousSalary: "30000.00",
+      newSalary: "36000.00",
       effectiveDate: "2026-07-16",
       reason: "Mid-month promotion",
       changedByUserId: null,
@@ -342,7 +421,7 @@ test("salary calculation engine handles mid-month effective-date proration witho
   ];
 
   const regularProrated = calculateEmployeeMonthlySalary({
-    employee: { monthlySalary: "37200.00", joiningDate: "2026-01-01" },
+    employee: { monthlySalary: "36000.00", joiningDate: "2026-01-01" },
     salaryHistory,
     attendance,
     holidays,
@@ -353,14 +432,14 @@ test("salary calculation engine handles mid-month effective-date proration witho
 
   assert.equal(regularProrated.isProrated, true);
   assert.equal(regularProrated.salaryPeriods.length, 2);
-  // Period 1: 15 days (no absences) = ₹15,000.00; Period 2: 16 - 1 Absent = 15 days = ₹18,000.00
+  // Period 1: 15 basis days (no absences) = ₹15,000.00; Period 2: 15 - 1 Absent = 14 basis days = ₹16,800.00
   assert.equal(regularProrated.salaryPeriods[0].earnedSalary, "15000.00");
-  assert.equal(regularProrated.salaryPeriods[1].earnedSalary, "18000.00");
-  assert.equal(regularProrated.payableDays, 30);
-  assert.equal(regularProrated.earnedSalary, "33000.00");
+  assert.equal(regularProrated.salaryPeriods[1].earnedSalary, "16800.00");
+  assert.equal(regularProrated.payableDays, 29);
+  assert.equal(regularProrated.earnedSalary, "31800.00");
 
   const irregularProrated = calculateEmployeeMonthlySalary({
-    employee: { monthlySalary: "37200.00", joiningDate: "2026-01-01" },
+    employee: { monthlySalary: "36000.00", joiningDate: "2026-01-01" },
     salaryHistory,
     attendance,
     holidays,
@@ -851,7 +930,7 @@ test("Phase 3 advances, carry-forward, payroll lifecycle, finalization locks, pa
     assert.equal(julyIrregularZero.earnedSalary, "0.00");
     assert.equal(julyIrregularZero.advanceDeduction, "0.00");
 
-    // Recording 3 Present days in July under Irregular: 30000 * 3 / 31 = ₹2,903.23 -> deducts full ₹2,000.00!
+    // Recording 3 Present days in July under Irregular: 30000 * 3 / 30 = ₹3,000.00 -> deducts full ₹2,000.00!
     for (const d of ["2026-07-01", "2026-07-02", "2026-07-03"]) {
       await recordSingleAttendance({
         input: {
@@ -871,9 +950,9 @@ test("Phase 3 advances, carry-forward, payroll lifecycle, finalization locks, pa
       ipAddress: "127.0.0.1",
     });
     assert.equal(julyRecalc.salaryMode, "Irregular");
-    assert.equal(julyRecalc.earnedSalary, "2903.23");
+    assert.equal(julyRecalc.earnedSalary, "3000.00");
     assert.equal(julyRecalc.advanceDeduction, "2000.00");
-    assert.equal(julyRecalc.netSalary, "903.23");
+    assert.equal(julyRecalc.netSalary, "1000.00");
 
     // Cannot reverse adv1 (₹5,000) when ₹6,000 was already deducted in June!
     await assert.rejects(
@@ -924,6 +1003,115 @@ test("Phase 3 advances, carry-forward, payroll lifecycle, finalization locks, pa
     assert.equal(raw.payrolls.length, 3);
     assert.equal(raw.payrollAdjustments.length, 1);
     assert.equal(raw.salaryPayments.length, 3);
+  } finally {
+    if (prevStorage === undefined) delete process.env.DATA_STORAGE;
+    else process.env.DATA_STORAGE = prevStorage;
+    if (prevPath === undefined) delete process.env.DATA_JSON_PATH;
+    else process.env.DATA_JSON_PATH = prevPath;
+    if (prevSecret === undefined) delete process.env.AUTH_SECRET;
+    else process.env.AUTH_SECRET = prevSecret;
+
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("one-click markPaid finalizes Draft payroll, settles remaining salary, deducts advances, and rejects duplicate markPaid", async () => {
+  const prevStorage = process.env.DATA_STORAGE;
+  const prevPath = process.env.DATA_JSON_PATH;
+  const prevSecret = process.env.AUTH_SECRET;
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), "erp-markpaid-test-"));
+  const testDataPath = path.join(tempDir, "data.json");
+
+  process.env.DATA_STORAGE = "json";
+  process.env.DATA_JSON_PATH = testDataPath;
+  process.env.AUTH_SECRET = "test-secret-for-markpaid-0123456789";
+
+  try {
+    const auth = await registerUserAccount({
+      name: "MarkPaid Tester",
+      email: "markpaid@example.com",
+      password: "Password123!",
+      metadata: { ipAddress: "127.0.0.1", userAgent: "test" },
+      createSessionAfterRegister: false,
+    });
+
+    const emp = await createEmployeeRecord({
+      input: {
+        fullName: "Kiran Verma",
+        phone: "9876501234",
+        address: "Pune",
+        joiningDate: "2026-08-01",
+        designation: "Tailor",
+        monthlySalary: "24000",
+        paymentMethod: "UPI",
+        status: "Active",
+        notes: "",
+      },
+      actorUserId: auth.user.id,
+      ipAddress: "127.0.0.1",
+    });
+
+    await createAdvanceRecord({
+      input: {
+        employeeId: emp.employee.id,
+        advanceDate: "2026-08-10",
+        amount: "4000",
+        paymentMethod: "Cash",
+        referenceNumber: "",
+        reason: "Festival advance",
+      },
+      actorUserId: auth.user.id,
+      ipAddress: "127.0.0.1",
+    });
+
+    const generated = await generateMonthlyPayrolls({
+      year: 2026,
+      month: 8,
+      employeeId: emp.employee.id,
+      actorUserId: auth.user.id,
+      ipAddress: "127.0.0.1",
+    });
+    assert.equal(generated.payrolls.length, 1);
+    const draftPayroll = generated.payrolls[0];
+    assert.equal(draftPayroll.status, "Draft");
+
+    const paidPayroll = await reviewOrFinalizePayroll({
+      payrollId: draftPayroll.id,
+      input: { action: "markPaid" },
+      actorUserId: auth.user.id,
+      ipAddress: "127.0.0.1",
+    });
+
+    assert.equal(paidPayroll.status, "Paid");
+    assert.ok(paidPayroll.finalizedAt);
+    assert.equal(paidPayroll.finalizedByUserId, auth.user.id);
+    assert.equal(paidPayroll.earnedSalary, "24000.00");
+    assert.equal(paidPayroll.advanceDeduction, "4000.00");
+    assert.equal(paidPayroll.netSalary, "20000.00");
+    assert.equal(paidPayroll.paidAmount, "20000.00");
+    assert.equal(paidPayroll.remainingAmount, "0.00");
+
+    const details = await getPayrollDetails(paidPayroll.id);
+    assert.equal(details.payments.length, 1);
+    assert.equal(details.payments[0].amount, "20000.00");
+    assert.equal(details.payments[0].paymentMethod, "UPI");
+    assert.ok(details.payments[0].paymentCode.startsWith("SAL-"));
+
+    const advList = await listAdvances({ employeeId: emp.employee.id });
+    assert.equal(advList.employeeLedger[0].totalDeducted, "4000.00");
+    assert.equal(advList.employeeLedger[0].outstandingBalance, "0.00");
+
+    // Duplicate markPaid on an already Paid payroll must be rejected
+    await assert.rejects(
+      () =>
+        reviewOrFinalizePayroll({
+          payrollId: paidPayroll.id,
+          input: { action: "markPaid" },
+          actorUserId: auth.user.id,
+          ipAddress: "127.0.0.1",
+        }),
+      (err: unknown) => err instanceof WorkforceRuleError
+    );
   } finally {
     if (prevStorage === undefined) delete process.env.DATA_STORAGE;
     else process.env.DATA_STORAGE = prevStorage;

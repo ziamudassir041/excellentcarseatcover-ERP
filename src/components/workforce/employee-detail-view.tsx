@@ -342,8 +342,8 @@ export function EmployeeDetailView({
                 {(monthOverview.salaryPreview.salaryMode ??
                   employee.salaryMode ??
                   "Regular") === "Regular"
-                  ? `Regular (Full Month: ${monthOverview.workingDaysSummary.totalCalendarDays} calendar days including Sundays & holidays, deducting only Absent / Unpaid Leave).`
-                  : `Irregular (Daily = Monthly Salary ÷ ${monthOverview.workingDaysSummary.totalCalendarDays} days × Present Days only).`}
+                  ? "Regular (Full Month: 30 salary basis days including Sundays & holidays, deducting only Absent / Unpaid Leave)."
+                  : "Irregular (Daily = Monthly Salary ÷ 30 days × Present Days only)."}
               </CardDescription>
             </div>
 

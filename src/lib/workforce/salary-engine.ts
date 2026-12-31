@@ -8,7 +8,6 @@ import type {
 } from "../stores/json-store";
 import {
   calculateMonthWorkingDays,
-  countCalendarDaysInclusive,
   divideAndRoundHalfUp,
   formatIsoDateParts,
   formatPaiseToDecimal,
@@ -18,6 +17,19 @@ import {
   parseMoneyToPaise,
   type MonthWorkingDaysSummary,
 } from "./calculations";
+
+export const STANDARD_SALARY_DAYS = 30;
+
+function mapCalendarDayToStandard30(
+  dayIndex: number,
+  totalCalendarDays: number
+): number {
+  if (dayIndex <= 0) return 0;
+  if (totalCalendarDays <= 0 || dayIndex >= totalCalendarDays) {
+    return STANDARD_SALARY_DAYS;
+  }
+  return Math.round((dayIndex * STANDARD_SALARY_DAYS) / totalCalendarDays);
+}
 
 export interface EmployeeSalaryCalculationResult {
   year: number;
@@ -173,9 +185,9 @@ export function resolveMonthSalarySegments(params: {
 
 /**
  * Calculates an employee's monthly salary using historical salary effective dates
- * and integer-paise arithmetic:
- * - Regular: full calendar month (including Sundays and paid holidays), deducting only Absent (1) and Unpaid Leave (1) using monthlySalary / totalCalendarDays.
- * - Irregular: strictly (monthlySalary / totalCalendarDays) × Present Days only (ignoring Paid Leave).
+ * and integer-paise arithmetic on a fixed 30-day monthly salary basis:
+ * - Regular: full 30-day month basis (including Sundays and paid holidays), deducting only Absent (1) and Unpaid Leave (1) using monthlySalary / 30.
+ * - Irregular: strictly (monthlySalary / 30) × Present Days only (ignoring Paid Leave).
  */
 export function calculateEmployeeMonthlySalary(params: {
   employee: Pick<
@@ -196,7 +208,7 @@ export function calculateEmployeeMonthlySalary(params: {
   );
   const salaryMode: SalaryCalculationMode =
     params.salaryMode ?? params.employee.salaryMode ?? "Regular";
-  const calendarDaysBig = BigInt(workingDaysSummary.totalCalendarDays);
+  const salaryBasisDaysBig = BigInt(STANDARD_SALARY_DAYS);
   const monthPrefix = getMonthPrefix(params.year, params.month);
   const periodKey = `${String(params.year).padStart(4, "0")}-${String(params.month).padStart(2, "0")}`;
 
@@ -280,33 +292,40 @@ export function calculateEmployeeMonthlySalary(params: {
     }
 
     const monthlyPaise = parseMoneyToPaise(seg.monthlySalary);
-    const segmentCalendarDays = countCalendarDaysInclusive(
-      seg.startDate,
-      seg.endDate
-    );
+    const startDayNum = Number.parseInt(seg.startDate.slice(8, 10), 10);
+    const endDayNum = Number.parseInt(seg.endDate.slice(8, 10), 10);
+    const segmentStandardDays =
+      mapCalendarDayToStandard30(
+        endDayNum,
+        workingDaysSummary.totalCalendarDays
+      ) -
+      mapCalendarDayToStandard30(
+        startDayNum - 1,
+        workingDaysSummary.totalCalendarDays
+      );
     let payableHalfDayUnits = 0;
 
     if (salaryMode === "Irregular") {
-      // Strictly Present Days only (monthlySalary / totalCalendarDays * presentDays)
+      // Strictly Present Days only (monthlySalary / 30 * presentDays)
       payableHalfDayUnits = presentDays * 2;
     } else {
-      // Regular: full calendar period including Sundays & holidays, deducting only Absent and Unpaid Leave
+      // Regular: 30-day monthly basis including Sundays & holidays, deducting only Absent and Unpaid Leave
       const deductHalfUnits = absentDays * 2 + unpaidLeaveDays * 2;
       payableHalfDayUnits = Math.max(
         0,
-        segmentCalendarDays * 2 - deductHalfUnits
+        segmentStandardDays * 2 - deductHalfUnits
       );
     }
 
     const dailyPaise =
-      calendarDaysBig > 0n
-        ? divideAndRoundHalfUp(monthlyPaise, calendarDaysBig)
+      salaryBasisDaysBig > 0n
+        ? divideAndRoundHalfUp(monthlyPaise, salaryBasisDaysBig)
         : 0n;
     const earnedPaise =
-      calendarDaysBig > 0n
+      salaryBasisDaysBig > 0n
         ? divideAndRoundHalfUp(
             monthlyPaise * BigInt(payableHalfDayUnits),
-            calendarDaysBig * 2n
+            salaryBasisDaysBig * 2n
           )
         : 0n;
 

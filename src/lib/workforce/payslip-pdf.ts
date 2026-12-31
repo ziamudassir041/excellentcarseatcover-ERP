@@ -86,7 +86,7 @@ export function generatePayslipPdfBuffer(
     y + 25
   );
   doc.text(
-    `Pay Type: ${payroll.salaryMode ?? "Regular"}   |   Month Days: ${payroll.totalCalendarDays}`,
+    `Pay Type: ${payroll.salaryMode ?? "Regular"}   |   Salary Basis: 30 Days`,
     110,
     y + 25
   );

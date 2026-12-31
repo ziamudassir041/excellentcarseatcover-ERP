@@ -1,6 +1,10 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth";
+import {
+  describeDatabaseConnectionError,
+  type DatabaseConnectionIssue,
+} from "@/lib/db";
 import { canSelfRegister } from "@/lib/services/auth-service";
 import { RegisterForm } from "@/components/auth/register-form";
 import { Button } from "@/components/ui/button";
@@ -17,7 +21,7 @@ export const dynamic = "force-dynamic";
 
 export default async function RegisterPage() {
   let registrationOpen = false;
-  let databaseUnavailable = false;
+  let dbIssue: DatabaseConnectionIssue | null = null;
 
   try {
     const session = await getCurrentSession();
@@ -35,18 +39,19 @@ export default async function RegisterPage() {
     ) {
       throw error;
     }
-    databaseUnavailable = true;
+    console.error("Register database check failed:", error);
+    dbIssue = describeDatabaseConnectionError(error);
   }
 
-  if (databaseUnavailable) {
+  if (dbIssue) {
     return (
       <Card className="border-warning/40 bg-warning-bg">
         <CardHeader>
           <CardTitle className="text-lg text-warning">
-            Database Connection Required
+            {dbIssue.title}
           </CardTitle>
           <CardDescription className="text-warning/90">
-            Neon PostgreSQL must be connected and migrated before creating the initial ERP account.
+            {dbIssue.description}
           </CardDescription>
         </CardHeader>
         <CardFooter>

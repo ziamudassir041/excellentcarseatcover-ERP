@@ -115,7 +115,13 @@ export const generatePayrollSchema = z.object({
 export const SALARY_CALCULATION_MODES = ["Regular", "Irregular"] as const;
 
 export const updatePayrollReviewSchema = z.object({
-  action: z.enum(["review", "recalculate", "finalize", "setSalaryMode"]),
+  action: z.enum([
+    "review",
+    "recalculate",
+    "finalize",
+    "setSalaryMode",
+    "markPaid",
+  ]),
   salaryMode: z.enum(SALARY_CALCULATION_MODES).optional(),
   advanceDeduction: nonNegativeMoneyField.optional(),
   reviewNotes: z.string().trim().max(400).optional(),

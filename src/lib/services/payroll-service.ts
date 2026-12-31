@@ -34,6 +34,7 @@ import {
   formatPaiseToDecimal,
   getDaysInMonth,
   getMonthPrefix,
+  getTodayIsoDate,
   parseMoneyToPaise,
   parseSignedMoneyToPaise,
 } from "../workforce/calculations";
@@ -1706,10 +1707,433 @@ export async function getPayrollDetails(payrollId: string) {
   };
 }
 
+function toCashTransferMethod(paymentMethod: string): CashTransferMethod {
+  return paymentMethod === "UPI" || paymentMethod === "Bank Transfer"
+    ? paymentMethod
+    : "Cash";
+}
+
+export async function markPayrollAsPaid(params: {
+  payrollId: string;
+  actorUserId: string;
+  ipAddress: string | null;
+}): Promise<JsonPayrollRecord> {
+  const paymentDate = getTodayIsoDate();
+
+  if (isPrismaMode()) {
+    const db = getDb();
+    try {
+      return await db.$transaction(async (tx) => {
+        const payrollRow = await tx.payroll.findUnique({
+          where: { id: params.payrollId },
+        });
+        if (!payrollRow) {
+          throw new WorkforceNotFoundError("Payroll record not found.");
+        }
+
+        const payroll = toPayrollRecord(payrollRow);
+        if (payroll.status === "Paid") {
+          throw new WorkforceRuleError(
+            `Payroll ${payroll.payrollCode} is already marked Paid.`
+          );
+        }
+
+        const empRow = await tx.employee.findUnique({
+          where: { id: payroll.employeeId },
+        });
+        if (!empRow) {
+          throw new WorkforceNotFoundError("Employee for payroll not found.");
+        }
+        const employee = toEmployeeRecord(empRow);
+        const payMethod = toCashTransferMethod(employee.paymentMethod);
+
+        let effectiveFields: Partial<JsonPayrollRecord> = {};
+        let workingPayroll = payroll;
+
+        if (payroll.status === "Draft" || payroll.status === "Under Review") {
+          const monthPrefix = getMonthPrefix(payroll.year, payroll.month);
+          const { monthEnd } = getPayrollPeriodBounds(
+            payroll.year,
+            payroll.month
+          );
+          const [empAdvances, empNonDraftPayrolls] = await Promise.all([
+            tx.advance.findMany({
+              where: { employeeId: employee.id, status: { not: "Reversed" } },
+            }),
+            tx.payroll.findMany({
+              where: { employeeId: employee.id, status: { not: "Draft" } },
+            }),
+          ]);
+
+          const advSnapshot = computeMonthlyAdvanceSnapshotForEmployee({
+            data: {
+              advances: empAdvances.map(toAdvanceRecord),
+              payrolls: empNonDraftPayrolls.map(toPayrollRecord),
+            },
+            employeeId: payroll.employeeId,
+            year: payroll.year,
+            month: payroll.month,
+            excludePayrollId: payroll.id,
+          });
+
+          if (payroll.status === "Draft") {
+            const effectiveSalaryMode: SalaryCalculationMode =
+              payroll.salaryMode ?? employee.salaryMode ?? "Regular";
+            const [salaryHistoryRows, attendanceRows, holidayRows] =
+              await Promise.all([
+                tx.employeeSalaryHistory.findMany({
+                  where: {
+                    employeeId: employee.id,
+                    effectiveDate: { lte: monthEnd },
+                  },
+                  orderBy: [{ effectiveDate: "asc" }, { createdAt: "asc" }],
+                }),
+                tx.attendance.findMany({
+                  where: {
+                    employeeId: employee.id,
+                    date: { startsWith: monthPrefix },
+                  },
+                }),
+                tx.holiday.findMany({
+                  where: { date: { startsWith: monthPrefix } },
+                }),
+              ]);
+
+            const calc = calculateEmployeeMonthlySalary({
+              employee,
+              salaryHistory: salaryHistoryRows.map(toSalaryHistoryRecord),
+              attendance: attendanceRows.map(toAttendanceRecord),
+              holidays: holidayRows.map(toHolidayRecord),
+              year: payroll.year,
+              month: payroll.month,
+              salaryMode: effectiveSalaryMode,
+            });
+
+            effectiveFields = {
+              employeeCode: employee.employeeCode,
+              employeeName: employee.fullName,
+              designation: employee.designation,
+              salaryMode: calc.salaryMode,
+              monthlySalary: calc.applicableMonthlySalary,
+              isProrated: calc.isProrated,
+              salaryPeriods: calc.salaryPeriods,
+              totalCalendarDays: calc.workingDaysSummary.totalCalendarDays,
+              sundays: calc.workingDaysSummary.sundays,
+              nonSundayHolidays: calc.workingDaysSummary.nonSundayHolidays,
+              sundayHolidays: calc.workingDaysSummary.sundayHolidays,
+              workingDays: calc.workingDaysSummary.workingDays,
+              presentDays: calc.presentDays,
+              halfDays: calc.halfDays,
+              paidLeaveDays: calc.paidLeaveDays,
+              unpaidLeaveDays: calc.unpaidLeaveDays,
+              absentDays: calc.absentDays,
+              payableDays: calc.payableDays,
+              dailySalary: calc.dailySalary,
+              earnedSalary: calc.earnedSalary,
+            };
+          }
+
+          const nextEarned =
+            effectiveFields.earnedSalary ?? payroll.earnedSalary;
+          const earnedPaise = parseMoneyToPaise(nextEarned);
+          const maxAllowed =
+            advSnapshot.availableAdvanceBalancePaise <
+            advSnapshot.globalRemainingUnallocatedPaise
+              ? advSnapshot.availableAdvanceBalancePaise
+              : advSnapshot.globalRemainingUnallocatedPaise;
+          const maxCap = maxAllowed < earnedPaise ? maxAllowed : earnedPaise;
+          const nextDedPaise =
+            payroll.status === "Draft"
+              ? computeDefaultAdvanceDeductionPaise({
+                  earnedSalaryPaise: earnedPaise,
+                  availableAdvanceBalancePaise:
+                    advSnapshot.availableAdvanceBalancePaise,
+                  globalRemainingUnallocatedPaise:
+                    advSnapshot.globalRemainingUnallocatedPaise,
+                })
+              : parseMoneyToPaise(payroll.advanceDeduction) < maxCap
+                ? parseMoneyToPaise(payroll.advanceDeduction)
+                : maxCap;
+
+          const netPaise = earnedPaise - nextDedPaise;
+          const netFormatted = formatPaiseToDecimal(netPaise);
+
+          effectiveFields = {
+            ...effectiveFields,
+            previousAdvanceBalance: formatPaiseToDecimal(
+              advSnapshot.previousAdvanceBalancePaise
+            ),
+            currentMonthAdvances: formatPaiseToDecimal(
+              advSnapshot.currentMonthAdvancesPaise
+            ),
+            availableAdvanceBalance: formatPaiseToDecimal(
+              advSnapshot.availableAdvanceBalancePaise
+            ),
+            advanceDeduction: formatPaiseToDecimal(nextDedPaise),
+            netSalary: netFormatted,
+            remainingAmount: netFormatted,
+          };
+          workingPayroll = { ...payroll, ...effectiveFields };
+        }
+
+        const remainingPaise = parseMoneyToPaise(workingPayroll.remainingAmount);
+        const now = new Date();
+        let paymentCode: string | null = null;
+
+        if (remainingPaise > 0n) {
+          const existingCodes = await tx.salaryPayment.findMany({
+            select: { paymentCode: true },
+          });
+          paymentCode = generateSequentialCode(
+            existingCodes.map((sp) => sp.paymentCode),
+            "SAL"
+          );
+          await tx.salaryPayment.create({
+            data: {
+              paymentCode,
+              payrollId: workingPayroll.id,
+              employeeId: workingPayroll.employeeId,
+              paymentDate,
+              amount: formatPaiseToDecimal(remainingPaise),
+              paymentMethod: payMethod,
+              referenceNumber: "",
+              notes: "Marked Paid from Payroll Register",
+              recordedByUserId: params.actorUserId,
+            },
+          });
+        }
+
+        const netFormatted = workingPayroll.netSalary;
+        const updatedRow = await tx.payroll.update({
+          where: { id: workingPayroll.id },
+          data: {
+            employeeCode: effectiveFields.employeeCode,
+            employeeName: effectiveFields.employeeName,
+            designation: effectiveFields.designation,
+            salaryMode: effectiveFields.salaryMode,
+            monthlySalary: effectiveFields.monthlySalary,
+            isProrated: effectiveFields.isProrated,
+            salaryPeriods: effectiveFields.salaryPeriods
+              ? (effectiveFields.salaryPeriods as unknown as Prisma.InputJsonValue)
+              : undefined,
+            totalCalendarDays: effectiveFields.totalCalendarDays,
+            sundays: effectiveFields.sundays,
+            nonSundayHolidays: effectiveFields.nonSundayHolidays,
+            sundayHolidays: effectiveFields.sundayHolidays,
+            workingDays: effectiveFields.workingDays,
+            presentDays: effectiveFields.presentDays,
+            halfDays: effectiveFields.halfDays,
+            paidLeaveDays: effectiveFields.paidLeaveDays,
+            unpaidLeaveDays: effectiveFields.unpaidLeaveDays,
+            absentDays: effectiveFields.absentDays,
+            payableDays: effectiveFields.payableDays,
+            dailySalary: effectiveFields.dailySalary,
+            earnedSalary: effectiveFields.earnedSalary,
+            previousAdvanceBalance: effectiveFields.previousAdvanceBalance,
+            currentMonthAdvances: effectiveFields.currentMonthAdvances,
+            availableAdvanceBalance: effectiveFields.availableAdvanceBalance,
+            advanceDeduction: effectiveFields.advanceDeduction,
+            netSalary: netFormatted,
+            paidAmount: netFormatted,
+            remainingAmount: "0.00",
+            status: "Paid",
+            finalizedAt: payroll.finalizedAt ? undefined : now,
+            finalizedByUserId: payroll.finalizedByUserId
+              ? undefined
+              : params.actorUserId,
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            userId: params.actorUserId,
+            action: paymentCode
+              ? "SALARY_PAYMENT_RECORDED"
+              : "PAYROLL_FINALIZED",
+            entityType: paymentCode ? "SalaryPayment" : "Payroll",
+            entityId: updatedRow.id,
+            details: {
+              payrollCode: updatedRow.payrollCode,
+              employeeCode: updatedRow.employeeCode,
+              paymentCode,
+              amountPaid: formatPaiseToDecimal(remainingPaise),
+              netSalary: netFormatted,
+              payrollStatus: "Paid",
+            } as Prisma.InputJsonValue,
+            ipAddress: params.ipAddress,
+          },
+        });
+
+        return toPayrollRecord(updatedRow);
+      });
+    } catch (error) {
+      if (isPrismaUniqueConstraintError(error)) {
+        throw new WorkforceConflictError("Duplicate salary payment ID.");
+      }
+      throw error;
+    }
+  }
+
+  return mutateJsonStore((data) => {
+    const payroll = data.payrolls.find((p) => p.id === params.payrollId);
+    if (!payroll) {
+      throw new WorkforceNotFoundError("Payroll record not found.");
+    }
+    if (payroll.status === "Paid") {
+      throw new WorkforceRuleError(
+        `Payroll ${payroll.payrollCode} is already marked Paid.`
+      );
+    }
+
+    const employee = data.employees.find((e) => e.id === payroll.employeeId);
+    if (!employee) {
+      throw new WorkforceNotFoundError("Employee for payroll not found.");
+    }
+
+    const nowIso = new Date().toISOString();
+    const payMethod = toCashTransferMethod(employee.paymentMethod);
+
+    if (payroll.status === "Draft" || payroll.status === "Under Review") {
+      const advSnapshot = computeMonthlyAdvanceSnapshotForEmployee({
+        data,
+        employeeId: payroll.employeeId,
+        year: payroll.year,
+        month: payroll.month,
+        excludePayrollId: payroll.id,
+      });
+
+      if (payroll.status === "Draft") {
+        const effectiveSalaryMode: SalaryCalculationMode =
+          payroll.salaryMode ?? employee.salaryMode ?? "Regular";
+        const calc = calculateEmployeeMonthlySalary({
+          employee,
+          salaryHistory: data.employeeSalaryHistory.filter(
+            (s) => s.employeeId === employee.id
+          ),
+          attendance: data.attendance.filter(
+            (a) => a.employeeId === employee.id
+          ),
+          holidays: data.holidays,
+          year: payroll.year,
+          month: payroll.month,
+          salaryMode: effectiveSalaryMode,
+        });
+
+        payroll.employeeCode = employee.employeeCode;
+        payroll.employeeName = employee.fullName;
+        payroll.designation = employee.designation;
+        payroll.salaryMode = calc.salaryMode;
+        payroll.monthlySalary = calc.applicableMonthlySalary;
+        payroll.isProrated = calc.isProrated;
+        payroll.salaryPeriods = calc.salaryPeriods;
+        payroll.totalCalendarDays = calc.workingDaysSummary.totalCalendarDays;
+        payroll.sundays = calc.workingDaysSummary.sundays;
+        payroll.nonSundayHolidays = calc.workingDaysSummary.nonSundayHolidays;
+        payroll.sundayHolidays = calc.workingDaysSummary.sundayHolidays;
+        payroll.workingDays = calc.workingDaysSummary.workingDays;
+        payroll.presentDays = calc.presentDays;
+        payroll.halfDays = calc.halfDays;
+        payroll.paidLeaveDays = calc.paidLeaveDays;
+        payroll.unpaidLeaveDays = calc.unpaidLeaveDays;
+        payroll.absentDays = calc.absentDays;
+        payroll.payableDays = calc.payableDays;
+        payroll.dailySalary = calc.dailySalary;
+        payroll.earnedSalary = calc.earnedSalary;
+      }
+
+      const earnedPaise = parseMoneyToPaise(payroll.earnedSalary);
+      const maxAllowed =
+        advSnapshot.availableAdvanceBalancePaise <
+        advSnapshot.globalRemainingUnallocatedPaise
+          ? advSnapshot.availableAdvanceBalancePaise
+          : advSnapshot.globalRemainingUnallocatedPaise;
+      const maxCap = maxAllowed < earnedPaise ? maxAllowed : earnedPaise;
+      const nextDedPaise =
+        payroll.status === "Draft"
+          ? computeDefaultAdvanceDeductionPaise({
+              earnedSalaryPaise: earnedPaise,
+              availableAdvanceBalancePaise:
+                advSnapshot.availableAdvanceBalancePaise,
+              globalRemainingUnallocatedPaise:
+                advSnapshot.globalRemainingUnallocatedPaise,
+            })
+          : parseMoneyToPaise(payroll.advanceDeduction) < maxCap
+            ? parseMoneyToPaise(payroll.advanceDeduction)
+            : maxCap;
+
+      const netPaise = earnedPaise - nextDedPaise;
+      const netFormatted = formatPaiseToDecimal(netPaise);
+
+      payroll.previousAdvanceBalance = formatPaiseToDecimal(
+        advSnapshot.previousAdvanceBalancePaise
+      );
+      payroll.currentMonthAdvances = formatPaiseToDecimal(
+        advSnapshot.currentMonthAdvancesPaise
+      );
+      payroll.availableAdvanceBalance = formatPaiseToDecimal(
+        advSnapshot.availableAdvanceBalancePaise
+      );
+      payroll.advanceDeduction = formatPaiseToDecimal(nextDedPaise);
+      payroll.netSalary = netFormatted;
+      payroll.remainingAmount = netFormatted;
+      payroll.finalizedAt = payroll.finalizedAt ?? nowIso;
+      payroll.finalizedByUserId =
+        payroll.finalizedByUserId ?? params.actorUserId;
+    }
+
+    const remainingPaise = parseMoneyToPaise(payroll.remainingAmount);
+    let paymentCode: string | null = null;
+    if (remainingPaise > 0n) {
+      paymentCode = generateSequentialCode(
+        data.salaryPayments.map((sp) => sp.paymentCode),
+        "SAL"
+      );
+      data.salaryPayments.push({
+        id: randomUUID(),
+        paymentCode,
+        payrollId: payroll.id,
+        employeeId: payroll.employeeId,
+        paymentDate,
+        amount: formatPaiseToDecimal(remainingPaise),
+        paymentMethod: payMethod,
+        referenceNumber: "",
+        notes: "Marked Paid from Payroll Register",
+        recordedByUserId: params.actorUserId,
+        createdAt: nowIso,
+      });
+    }
+
+    payroll.paidAmount = payroll.netSalary;
+    payroll.remainingAmount = "0.00";
+    payroll.status = "Paid";
+    payroll.updatedAt = nowIso;
+
+    data.auditLogs.push({
+      id: randomUUID(),
+      userId: params.actorUserId,
+      action: paymentCode ? "SALARY_PAYMENT_RECORDED" : "PAYROLL_FINALIZED",
+      entityType: paymentCode ? "SalaryPayment" : "Payroll",
+      entityId: payroll.id,
+      details: {
+        payrollCode: payroll.payrollCode,
+        employeeCode: payroll.employeeCode,
+        paymentCode,
+        amountPaid: formatPaiseToDecimal(remainingPaise),
+        netSalary: payroll.netSalary,
+        payrollStatus: "Paid",
+      },
+      ipAddress: params.ipAddress,
+      createdAt: nowIso,
+    });
+
+    return payroll;
+  });
+}
+
 export async function reviewOrFinalizePayroll(params: {
   payrollId: string;
   input: {
-    action: "review" | "recalculate" | "finalize" | "setSalaryMode";
+    action: "review" | "recalculate" | "finalize" | "setSalaryMode" | "markPaid";
     salaryMode?: SalaryCalculationMode;
     advanceDeduction?: string;
     reviewNotes?: string;
@@ -1718,6 +2142,13 @@ export async function reviewOrFinalizePayroll(params: {
   actorUserId: string;
   ipAddress: string | null;
 }): Promise<JsonPayrollRecord> {
+  if (params.input.action === "markPaid") {
+    return markPayrollAsPaid({
+      payrollId: params.payrollId,
+      actorUserId: params.actorUserId,
+      ipAddress: params.ipAddress,
+    });
+  }
   if (isPrismaMode()) {
     const db = getDb();
     return db.$transaction(async (tx) => {

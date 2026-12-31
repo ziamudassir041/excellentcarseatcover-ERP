@@ -1,6 +1,10 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth";
+import {
+  describeDatabaseConnectionError,
+  type DatabaseConnectionIssue,
+} from "@/lib/db";
 import { canSelfRegister } from "@/lib/services/auth-service";
 import { LoginForm } from "@/components/auth/login-form";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,7 +13,7 @@ export const dynamic = "force-dynamic";
 
 export default async function LoginPage() {
   let allowRegisterLink = false;
-  let databaseUnavailable = false;
+  let dbIssue: DatabaseConnectionIssue | null = null;
 
   try {
     const session = await getCurrentSession();
@@ -28,21 +32,21 @@ export default async function LoginPage() {
     ) {
       throw error;
     }
-    databaseUnavailable = true;
+    console.error("Login database check failed:", error);
+    dbIssue = describeDatabaseConnectionError(error);
   }
 
   return (
     <div className="space-y-4">
-      {databaseUnavailable ? (
+      {dbIssue ? (
         <Card className="border-warning/40 bg-warning-bg">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold text-warning">
-              Database Connection Required
+              {dbIssue.title}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-warning leading-relaxed">
-            Connect Neon PostgreSQL in <code className="font-mono">.env</code> and run{" "}
-            <code className="font-mono">npx prisma migrate dev</code> before signing in.
+            {dbIssue.description}
           </CardContent>
         </Card>
       ) : null}
