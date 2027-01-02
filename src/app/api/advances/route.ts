@@ -24,6 +24,25 @@ export async function GET(request: Request) {
   const startDate = searchParams.get("startDate")?.trim() || undefined;
   const endDate = searchParams.get("endDate")?.trim() || undefined;
   const rawMethod = searchParams.get("paymentMethod");
+  const rawYear = searchParams.get("year");
+  const rawMonth = searchParams.get("month");
+
+  const parsedYear = rawYear ? Number.parseInt(rawYear, 10) : undefined;
+  const parsedMonth = rawMonth ? Number.parseInt(rawMonth, 10) : undefined;
+  const year =
+    parsedYear !== undefined &&
+    Number.isInteger(parsedYear) &&
+    parsedYear >= 2000 &&
+    parsedYear <= 2100
+      ? parsedYear
+      : undefined;
+  const month =
+    parsedMonth !== undefined &&
+    Number.isInteger(parsedMonth) &&
+    parsedMonth >= 1 &&
+    parsedMonth <= 12
+      ? parsedMonth
+      : undefined;
 
   const paymentMethod: "All" | CashTransferMethod =
     rawMethod === "Cash" ||
@@ -33,6 +52,8 @@ export async function GET(request: Request) {
       : "All";
 
   const result = await listAdvances({
+    year,
+    month,
     search,
     employeeId,
     startDate,

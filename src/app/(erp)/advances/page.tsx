@@ -6,7 +6,17 @@ export const dynamic = "force-dynamic";
 
 export default async function AdvancesPage() {
   await requireAuth();
-  const initialData = await listAdvances();
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
 
-  return <AdvancesManager initialData={initialData} />;
+  const initialData = await listAdvances({ year, month });
+
+  return (
+    <AdvancesManager
+      initialYear={year}
+      initialMonth={month}
+      initialData={initialData}
+    />
+  );
 }

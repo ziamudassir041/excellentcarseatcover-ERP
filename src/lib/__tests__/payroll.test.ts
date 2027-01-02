@@ -901,10 +901,24 @@ test("Phase 3 advances, carry-forward, payroll lifecycle, finalization locks, pa
     assert.equal(adjRes.payroll.remainingAmount, "1000.00");
     assert.equal(adjRes.payroll.status, "Partially Paid");
 
-    const advAfterJune = await listAdvances({ employeeId: emp1.employee.id });
+    const advAfterJune = await listAdvances({
+      employeeId: emp1.employee.id,
+      year: 2026,
+      month: 6,
+    });
     assert.equal(advAfterJune.employeeLedger[0].outstandingBalance, "2000.00");
 
-    // Verify ₹2,000 advance carry-forward into July 2026 payroll!
+    // July 2026 advances page is isolated from June (starts at ₹0.00)
+    const advJulyEmpty = await listAdvances({
+      employeeId: emp1.employee.id,
+      year: 2026,
+      month: 7,
+    });
+    assert.equal(advJulyEmpty.employeeLedger[0].totalAdvances, "0.00");
+    assert.equal(advJulyEmpty.employeeLedger[0].outstandingBalance, "0.00");
+    assert.equal(advJulyEmpty.employeeLedger[0].advances.length, 0);
+
+    // Verify June's remaining advance does NOT carry forward into July 2026 payroll
     const julyGen = await generateMonthlyPayrolls({
       year: 2026,
       month: 7,
@@ -913,11 +927,33 @@ test("Phase 3 advances, carry-forward, payroll lifecycle, finalization locks, pa
       ipAddress: "127.0.0.1",
     });
     assert.equal(julyGen.payrolls[0].salaryMode, "Regular");
-    assert.equal(julyGen.payrolls[0].previousAdvanceBalance, "2000.00");
-    assert.equal(julyGen.payrolls[0].availableAdvanceBalance, "2000.00");
-    // Regular pays full July month (₹30,000) and auto-deducts full ₹2,000 carry-forward
+    assert.equal(julyGen.payrolls[0].previousAdvanceBalance, "0.00");
+    assert.equal(julyGen.payrolls[0].availableAdvanceBalance, "0.00");
     assert.equal(julyGen.payrolls[0].earnedSalary, "30000.00");
-    assert.equal(julyGen.payrolls[0].advanceDeduction, "2000.00");
+    assert.equal(julyGen.payrolls[0].advanceDeduction, "0.00");
+
+    // Add ₹1,500 advance specifically in July 2026
+    await createAdvanceRecord({
+      input: {
+        employeeId: emp1.employee.id,
+        advanceDate: "2026-07-10",
+        amount: "1500",
+        paymentMethod: "Cash",
+        referenceNumber: "",
+        reason: "July advance",
+      },
+      actorUserId: auth.user.id,
+      ipAddress: "127.0.0.1",
+    });
+
+    const advJulyOnly = await listAdvances({
+      employeeId: emp1.employee.id,
+      year: 2026,
+      month: 7,
+    });
+    assert.equal(advJulyOnly.employeeLedger[0].totalAdvances, "1500.00");
+    assert.equal(advJulyOnly.employeeLedger[0].outstandingBalance, "1500.00");
+    assert.equal(advJulyOnly.employeeLedger[0].advances.length, 1);
 
     // Switching July to Irregular with 0 Present days gives ₹0.00 earned and safely caps deduction at ₹0.00
     const julyIrregularZero = await reviewOrFinalizePayroll({
@@ -930,7 +966,7 @@ test("Phase 3 advances, carry-forward, payroll lifecycle, finalization locks, pa
     assert.equal(julyIrregularZero.earnedSalary, "0.00");
     assert.equal(julyIrregularZero.advanceDeduction, "0.00");
 
-    // Recording 3 Present days in July under Irregular: 30000 * 3 / 30 = ₹3,000.00 -> deducts full ₹2,000.00!
+    // Recording 3 Present days in July under Irregular: 30000 * 3 / 30 = ₹3,000.00 -> deducts ONLY July's ₹1,500.00!
     for (const d of ["2026-07-01", "2026-07-02", "2026-07-03"]) {
       await recordSingleAttendance({
         input: {
@@ -951,8 +987,8 @@ test("Phase 3 advances, carry-forward, payroll lifecycle, finalization locks, pa
     });
     assert.equal(julyRecalc.salaryMode, "Irregular");
     assert.equal(julyRecalc.earnedSalary, "3000.00");
-    assert.equal(julyRecalc.advanceDeduction, "2000.00");
-    assert.equal(julyRecalc.netSalary, "1000.00");
+    assert.equal(julyRecalc.advanceDeduction, "1500.00");
+    assert.equal(julyRecalc.netSalary, "1500.00");
 
     // Cannot reverse adv1 (₹5,000) when ₹6,000 was already deducted in June!
     await assert.rejects(
@@ -998,7 +1034,7 @@ test("Phase 3 advances, carry-forward, payroll lifecycle, finalization locks, pa
     const raw = await readJsonStoreFile(testDataPath);
     assert.equal(raw.users.length, 1);
     assert.equal(raw.employees.length, 3);
-    assert.equal(raw.advances.length, 4);
+    assert.equal(raw.advances.length, 5);
     assert.equal(raw.advanceAdjustments.length, 3);
     assert.equal(raw.payrolls.length, 3);
     assert.equal(raw.payrollAdjustments.length, 1);

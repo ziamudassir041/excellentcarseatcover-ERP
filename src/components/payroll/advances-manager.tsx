@@ -25,7 +25,13 @@ import {
   createAdvanceSchema,
   type CorrectAdvanceInput,
 } from "@/lib/validators/payroll";
-import { formatINR, getTodayIsoDate } from "@/lib/workforce/calculations";
+import {
+  formatINR,
+  formatIsoDateParts,
+  getDaysInMonth,
+  getMonthPrefix,
+  getTodayIsoDate,
+} from "@/lib/workforce/calculations";
 import { PageHeader } from "@/components/erp/page-header";
 import { EmptyState } from "@/components/erp/empty-state";
 import { Button } from "@/components/ui/button";
@@ -108,17 +114,55 @@ export interface AdvancesPayload {
   employees: JsonEmployeeRecord[];
 }
 
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+function getPeriodDefaultDate(targetYear: number, targetMonth: number): string {
+  const now = new Date();
+  if (
+    targetYear === now.getFullYear() &&
+    targetMonth === now.getMonth() + 1
+  ) {
+    return formatIsoDateParts(targetYear, targetMonth, now.getDate());
+  }
+  return formatIsoDateParts(
+    targetYear,
+    targetMonth,
+    getDaysInMonth(targetYear, targetMonth)
+  );
+}
+
 interface AdvancesManagerProps {
+  initialYear: number;
+  initialMonth: number;
   initialData: AdvancesPayload;
 }
 
-export function AdvancesManager({ initialData }: AdvancesManagerProps) {
+export function AdvancesManager({
+  initialYear,
+  initialMonth,
+  initialData,
+}: AdvancesManagerProps) {
   const [data, setData] = useState<AdvancesPayload>(initialData);
+  const [year, setYear] = useState(initialYear);
+  const [month, setMonth] = useState(initialMonth);
   const [search, setSearch] = useState("");
   const [employeeFilter, setEmployeeFilter] = useState("all");
 
-  // Per-row inline advance entry state (defaults to today's date and Cash)
-  const [defaultDate] = useState(getTodayIsoDate);
+  // Per-row inline advance entry state (defaults to selected period date and Cash)
+  const [defaultDate, setDefaultDate] = useState(getTodayIsoDate);
   const [inlineDates, setInlineDates] = useState<Record<string, string>>({});
   const [inlineMethods, setInlineMethods] = useState<
     Record<string, CashTransferMethod>
@@ -164,12 +208,22 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
   });
 
   const fetchAdvances = useCallback(
-    async (overrides?: { search?: string; employeeId?: string }) => {
+    async (overrides?: {
+      year?: number;
+      month?: number;
+      search?: string;
+      employeeId?: string;
+    }) => {
       try {
+        const y = overrides?.year ?? year;
+        const m = overrides?.month ?? month;
         const s = overrides?.search ?? search;
         const eId = overrides?.employeeId ?? employeeFilter;
 
-        const params = new URLSearchParams();
+        const params = new URLSearchParams({
+          year: String(y),
+          month: String(m),
+        });
         if (s.trim()) params.set("search", s.trim());
         if (eId !== "all") params.set("employeeId", eId);
 
@@ -183,15 +237,22 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
         toast.error("Unable to load advances");
       }
     },
-    [search, employeeFilter]
+    [year, month, search, employeeFilter]
   );
+
+  function handlePeriodChange(nextYear: number, nextMonth: number) {
+    setYear(nextYear);
+    setMonth(nextMonth);
+    setDefaultDate(getPeriodDefaultDate(nextYear, nextMonth));
+    setInlineDates({});
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      void fetchAdvances();
+      void fetchAdvances({ year, month });
     }, 180);
     return () => clearTimeout(timer);
-  }, [fetchAdvances]);
+  }, [year, month, fetchAdvances]);
 
   const historyEmployee =
     historyEmployeeId !== null
@@ -280,9 +341,16 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
       }
 
       setInlineAmounts((prev) => ({ ...prev, [row.employeeId]: "" }));
-      toast.success(
-        `Added ${formatINR(json.advance.amount)} (${json.advance.advanceCode}) for ${row.fullName}`
-      );
+      const selectedPrefix = getMonthPrefix(year, month);
+      if (json.advance.advanceDate.slice(0, 7) !== selectedPrefix) {
+        toast.success(
+          `Added ${formatINR(json.advance.amount)} (${json.advance.advanceCode}) under ${json.advance.advanceDate.slice(0, 7)} for ${row.fullName}`
+        );
+      } else {
+        toast.success(
+          `Added ${formatINR(json.advance.amount)} (${json.advance.advanceCode}) for ${row.fullName}`
+        );
+      }
       await fetchAdvances();
     } catch {
       toast.error("Network error while recording advance");
@@ -332,37 +400,74 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
 
   const editableAdjustAdvances =
     adjustEmployee?.advances.filter((adv) => adv.status !== "Reversed") ?? [];
+  const yearOptions = [initialYear - 1, initialYear, initialYear + 1];
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Advance Payments"
-        description="Employees load automatically with their current advance balance. Enter an amount in any row to record an advance."
+        description="Showing each month's advances separately with no cross-month carry-forward. Enter an amount in any row to record an advance."
       />
 
       <Card>
-            <CardHeader className="gap-4">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                <div>
-                  <CardTitle className="text-base">
-                    Employee Advance Entry &amp; Balances
-                  </CardTitle>
-                  <CardDescription>
-                    Type an amount in an employee row and press Enter (or click Add) to record an advance immediately.
-                  </CardDescription>
+            <CardHeader className="gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <CardTitle className="text-base">
+                  Employee Advance Entry &amp; Balances — {MONTH_NAMES[month - 1]} {year}
+                </CardTitle>
+                <CardDescription>
+                  Showing advances only for {MONTH_NAMES[month - 1]} {year}. Type an amount in an employee row and press Enter (or click Add).
+                </CardDescription>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+                <Select
+                  value={String(month)}
+                  onValueChange={(v) =>
+                    handlePeriodChange(year, Number.parseInt(v, 10))
+                  }
+                >
+                  <SelectTrigger className="w-full sm:w-36">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {MONTH_NAMES.map((label, idx) => (
+                      <SelectItem key={label} value={String(idx + 1)}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                <Select
+                  value={String(year)}
+                  onValueChange={(v) =>
+                    handlePeriodChange(Number.parseInt(v, 10), month)
+                  }
+                >
+                  <SelectTrigger className="w-full sm:w-24">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {yearOptions.map((y) => (
+                      <SelectItem key={y} value={String(y)}>
+                        {y}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                <div className="relative col-span-2 w-full sm:w-52">
+                  <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search name or ID..."
+                    className="pl-9"
+                  />
                 </div>
 
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <div className="relative w-full sm:w-56">
-                    <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
-                    <Input
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Search name or ID..."
-                      className="pl-9"
-                    />
-                  </div>
-
+                <div className="col-span-2 sm:w-auto">
                   <Select
                     value={employeeFilter}
                     onValueChange={(v) => setEmployeeFilter(v)}
@@ -757,7 +862,30 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
 
           {historyEmployee ? (
             <div className="space-y-4 text-sm">
-              <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-background/70 p-3 sm:grid-cols-3">
+              {/* Mobile Summary Card (<768px) */}
+              <div className="flex items-center justify-between rounded-lg border border-border bg-background/70 p-3 md:hidden">
+                <div>
+                  <span className="text-xs text-muted-foreground">
+                    Total Advance
+                  </span>
+                  <p className="text-base font-semibold text-foreground">
+                    {formatINR(historyEmployee.totalAdvances)}
+                  </p>
+                </div>
+                {historyEmployee.totalDeducted !== "0.00" ? (
+                  <div className="text-right">
+                    <span className="text-xs text-muted-foreground">
+                      Balance
+                    </span>
+                    <p className="text-sm font-semibold text-primary">
+                      {formatINR(historyEmployee.outstandingBalance)}
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Desktop Summary Grid (>=768px) */}
+              <div className="hidden gap-3 rounded-lg border border-border bg-background/70 p-3 md:grid md:grid-cols-3">
                 <div>
                   <span className="text-xs text-muted-foreground">
                     Total Advances
@@ -791,70 +919,159 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
                   description="Enter an amount in the table row and press Enter to record the first advance."
                 />
               ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Advance ID</TableHead>
-                      <TableHead>Amount</TableHead>
-                      <TableHead>Method</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="text-right">Action</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
+                <>
+                  {/* Mobile History Cards (<768px) */}
+                  <div className="space-y-3 md:hidden">
                     {historyEmployee.advances.map((adv) => (
-                      <TableRow key={adv.id}>
-                        <TableCell className="font-mono text-xs whitespace-nowrap">
-                          {adv.advanceDate}
-                        </TableCell>
-                        <TableCell className="font-mono text-xs font-semibold text-primary whitespace-nowrap">
-                          {adv.advanceCode}
-                        </TableCell>
-                        <TableCell className="font-medium whitespace-nowrap">
-                          {formatINR(adv.amount)}
-                          {adv.originalAmount !== adv.amount ? (
-                            <p className="text-[11px] font-normal text-muted-foreground line-through">
-                              {formatINR(adv.originalAmount)}
+                      <div
+                        key={adv.id}
+                        className="overflow-hidden rounded-lg border border-border bg-background/60 divide-y divide-border"
+                      >
+                        <div className="grid grid-cols-3 divide-x divide-border text-center">
+                          <div className="px-1.5 py-2.5">
+                            <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Date
+                            </span>
+                            <p className="mt-1 font-mono text-xs text-foreground">
+                              {adv.advanceDate}
                             </p>
-                          ) : null}
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          {adv.paymentMethod}
-                        </TableCell>
-                        <TableCell>
-                          <div className="space-y-1">
-                            <AdvanceStatusBadge status={adv.status} />
-                            {adv.adjustments.length > 0 ? (
-                              <p className="text-[11px] text-warning">
-                                {adv.adjustments.length} audit adjustment(s)
+                          </div>
+                          <div className="px-1.5 py-2.5">
+                            <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Advance ID
+                            </span>
+                            <p className="mt-1 font-mono text-xs font-semibold text-primary">
+                              {adv.advanceCode}
+                            </p>
+                          </div>
+                          <div className="px-1.5 py-2.5">
+                            <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Amount
+                            </span>
+                            <p className="mt-1 text-xs font-semibold text-foreground">
+                              {formatINR(adv.amount)}
+                            </p>
+                            {adv.originalAmount !== adv.amount ? (
+                              <p className="text-[10px] text-muted-foreground line-through">
+                                {formatINR(adv.originalAmount)}
                               </p>
                             ) : null}
                           </div>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          {adv.status !== "Reversed" ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setHistoryEmployeeId(null);
-                                openEmployeeCorrectDialog(
-                                  historyEmployee,
-                                  adv,
-                                  "Correction"
-                                );
-                              }}
-                            >
-                              Correct
-                            </Button>
-                          ) : null}
-                        </TableCell>
-                      </TableRow>
+                        </div>
+
+                        <div className="grid grid-cols-2 divide-x divide-border text-center">
+                          <div className="flex flex-col items-center justify-center px-2 py-2.5">
+                            <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Method
+                            </span>
+                            <p className="mt-1 text-xs font-medium text-foreground">
+                              {adv.paymentMethod}
+                            </p>
+                            {adv.status === "Corrected" ? (
+                              <div className="mt-1">
+                                <AdvanceStatusBadge status={adv.status} />
+                              </div>
+                            ) : null}
+                          </div>
+                          <div className="flex flex-col items-center justify-center px-2 py-2.5">
+                            <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Action
+                            </span>
+                            <div className="mt-1">
+                              {adv.status !== "Reversed" ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setHistoryEmployeeId(null);
+                                    openEmployeeCorrectDialog(
+                                      historyEmployee,
+                                      adv,
+                                      "Correction"
+                                    );
+                                  }}
+                                >
+                                  Correct
+                                </Button>
+                              ) : (
+                                <AdvanceStatusBadge status={adv.status} />
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
                     ))}
-                  </TableBody>
-                </Table>
+                  </div>
+
+                  {/* Desktop & Tablet Table (>=768px) */}
+                  <div className="hidden md:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Date</TableHead>
+                          <TableHead>Advance ID</TableHead>
+                          <TableHead>Amount</TableHead>
+                          <TableHead>Method</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Action</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {historyEmployee.advances.map((adv) => (
+                          <TableRow key={adv.id}>
+                            <TableCell className="font-mono text-xs whitespace-nowrap">
+                              {adv.advanceDate}
+                            </TableCell>
+                            <TableCell className="font-mono text-xs font-semibold text-primary whitespace-nowrap">
+                              {adv.advanceCode}
+                            </TableCell>
+                            <TableCell className="font-medium whitespace-nowrap">
+                              {formatINR(adv.amount)}
+                              {adv.originalAmount !== adv.amount ? (
+                                <p className="text-[11px] font-normal text-muted-foreground line-through">
+                                  {formatINR(adv.originalAmount)}
+                                </p>
+                              ) : null}
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              {adv.paymentMethod}
+                            </TableCell>
+                            <TableCell>
+                              <div className="space-y-1">
+                                <AdvanceStatusBadge status={adv.status} />
+                                {adv.adjustments.length > 0 ? (
+                                  <p className="text-[11px] text-warning">
+                                    {adv.adjustments.length} audit adjustment(s)
+                                  </p>
+                                ) : null}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              {adv.status !== "Reversed" ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setHistoryEmployeeId(null);
+                                    openEmployeeCorrectDialog(
+                                      historyEmployee,
+                                      adv,
+                                      "Correction"
+                                    );
+                                  }}
+                                >
+                                  Correct
+                                </Button>
+                              ) : null}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </>
               )}
             </div>
           ) : null}

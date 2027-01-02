@@ -60,17 +60,26 @@ export function getPayrollPeriodBounds(year: number, month: number) {
 
 export function computeEmployeeAdvanceMetrics(
   data: Pick<JsonErpDataFile, "advances" | "payrolls">,
-  employeeId: string
+  employeeId: string,
+  period?: { year: number; month: number }
 ): {
   totalEffectiveAdvancesPaise: bigint;
   totalDeductedInPayrollsPaise: bigint;
   outstandingBalancePaise: bigint;
   advanceCount: number;
 } {
+  const monthPrefix = period
+    ? getMonthPrefix(period.year, period.month)
+    : null;
+  const periodKey = period
+    ? getPayrollPeriodBounds(period.year, period.month).periodKey
+    : null;
+
   let totalEffectiveAdvancesPaise = 0n;
   let advanceCount = 0;
   for (const adv of data.advances) {
     if (adv.employeeId !== employeeId) continue;
+    if (monthPrefix && !adv.advanceDate.startsWith(monthPrefix)) continue;
     advanceCount += 1;
     if (adv.status !== "Reversed") {
       totalEffectiveAdvancesPaise += parseMoneyToPaise(adv.amount);
@@ -80,6 +89,9 @@ export function computeEmployeeAdvanceMetrics(
   let totalDeductedInPayrollsPaise = 0n;
   for (const payroll of data.payrolls) {
     if (payroll.employeeId !== employeeId || payroll.status === "Draft") {
+      continue;
+    }
+    if (periodKey && payroll.periodKey !== periodKey) {
       continue;
     }
     totalDeductedInPayrollsPaise += parseMoneyToPaise(payroll.advanceDeduction);
@@ -110,65 +122,46 @@ export function computeMonthlyAdvanceSnapshotForEmployee(params: {
   availableAdvanceBalancePaise: bigint;
   globalRemainingUnallocatedPaise: bigint;
 } {
-  const { monthStart, monthEnd } = getPayrollPeriodBounds(
+  const { periodKey, monthStart, monthEnd } = getPayrollPeriodBounds(
     params.year,
     params.month
   );
 
-  let advancesBeforeMonthPaise = 0n;
   let currentMonthAdvancesPaise = 0n;
-  let totalAdvancesAllTimePaise = 0n;
 
   for (const adv of params.data.advances) {
     if (adv.employeeId !== params.employeeId || adv.status === "Reversed") {
       continue;
     }
-    const amt = parseMoneyToPaise(adv.amount);
-    totalAdvancesAllTimePaise += amt;
-    if (adv.advanceDate < monthStart) {
-      advancesBeforeMonthPaise += amt;
-    } else if (adv.advanceDate <= monthEnd) {
-      currentMonthAdvancesPaise += amt;
+    if (adv.advanceDate >= monthStart && adv.advanceDate <= monthEnd) {
+      currentMonthAdvancesPaise += parseMoneyToPaise(adv.amount);
     }
   }
 
-  let deductionsStrictlyBeforeMonthPaise = 0n;
-  let deductionsInOtherPayrollsPaise = 0n;
+  let deductionsInSameMonthOtherPayrollsPaise = 0n;
 
   for (const payroll of params.data.payrolls) {
     if (payroll.employeeId !== params.employeeId) continue;
     if (payroll.status === "Draft") continue;
+    if (payroll.periodKey !== periodKey) continue;
     if (params.excludePayrollId && payroll.id === params.excludePayrollId) {
       continue;
     }
-    const ded = parseMoneyToPaise(payroll.advanceDeduction);
-    deductionsInOtherPayrollsPaise += ded;
-
-    if (
-      payroll.year < params.year ||
-      (payroll.year === params.year && payroll.month < params.month)
-    ) {
-      deductionsStrictlyBeforeMonthPaise += ded;
-    }
+    deductionsInSameMonthOtherPayrollsPaise += parseMoneyToPaise(
+      payroll.advanceDeduction
+    );
   }
 
-  const previousAdvanceBalancePaise =
-    advancesBeforeMonthPaise > deductionsStrictlyBeforeMonthPaise
-      ? advancesBeforeMonthPaise - deductionsStrictlyBeforeMonthPaise
-      : 0n;
-
-  const availableAdvanceBalancePaise =
-    previousAdvanceBalancePaise + currentMonthAdvancesPaise;
-
+  // Each payroll month only considers advances taken within that same month (no prior-month carry-forward).
   const globalRemainingUnallocatedPaise =
-    totalAdvancesAllTimePaise > deductionsInOtherPayrollsPaise
-      ? totalAdvancesAllTimePaise - deductionsInOtherPayrollsPaise
+    currentMonthAdvancesPaise > deductionsInSameMonthOtherPayrollsPaise
+      ? currentMonthAdvancesPaise - deductionsInSameMonthOtherPayrollsPaise
       : 0n;
 
   return {
-    previousAdvanceBalancePaise,
+    previousAdvanceBalancePaise: 0n,
     currentMonthAdvancesPaise,
-    availableAdvanceBalancePaise,
+    availableAdvanceBalancePaise: currentMonthAdvancesPaise,
     globalRemainingUnallocatedPaise,
   };
 }
@@ -287,6 +280,8 @@ function resolveDraftPayrollLiveAdvances(
 }
 
 export interface AdvanceListFilters {
+  year?: number;
+  month?: number;
   search?: string;
   employeeId?: string;
   startDate?: string;
@@ -301,6 +296,26 @@ function buildListAdvancesResult(
   >,
   filters: AdvanceListFilters
 ) {
+  const periodFilter =
+    filters.year !== undefined && filters.month !== undefined
+      ? { year: filters.year, month: filters.month }
+      : undefined;
+  const periodMonthPrefix = periodFilter
+    ? getMonthPrefix(periodFilter.year, periodFilter.month)
+    : null;
+  const periodKey = periodFilter
+    ? getPayrollPeriodBounds(periodFilter.year, periodFilter.month).periodKey
+    : null;
+
+  const scopedAdvances = periodMonthPrefix
+    ? data.advances.filter((adv) =>
+        adv.advanceDate.startsWith(periodMonthPrefix)
+      )
+    : data.advances;
+  const scopedPayrolls = periodKey
+    ? data.payrolls.filter((p) => p.periodKey === periodKey)
+    : data.payrolls;
+
   const employeesById = new Map(data.employees.map((e) => [e.id, e]));
   const adjustmentsByAdvanceId = new Map<
     string,
@@ -315,7 +330,7 @@ function buildListAdvancesResult(
 
   const query = filters.search?.trim().toLowerCase() || "";
 
-  const advances = [...data.advances]
+  const advances = [...scopedAdvances]
     .filter((adv) => {
       if (filters.employeeId && adv.employeeId !== filters.employeeId) {
         return false;
@@ -370,7 +385,7 @@ function buildListAdvancesResult(
   let totalFilteredAdvancesPaise = 0n;
   let totalReversedCount = 0;
 
-  for (const adv of data.advances) {
+  for (const adv of scopedAdvances) {
     if (adv.status === "Reversed") {
       totalReversedCount += 1;
     } else {
@@ -384,7 +399,7 @@ function buildListAdvancesResult(
   }
 
   let totalDeductedInPayrollsPaise = 0n;
-  for (const p of data.payrolls) {
+  for (const p of scopedPayrolls) {
     if (p.status === "Draft") continue;
     totalDeductedInPayrollsPaise += parseMoneyToPaise(p.advanceDeduction);
   }
@@ -405,7 +420,7 @@ function buildListAdvancesResult(
     >
   >();
 
-  const sortedAllAdvances = [...data.advances].sort((a, b) => {
+  const sortedAllAdvances = [...scopedAdvances].sort((a, b) => {
     const dateCmp = b.advanceDate.localeCompare(a.advanceDate);
     if (dateCmp !== 0) return dateCmp;
     return b.createdAt.localeCompare(a.createdAt);
@@ -431,7 +446,11 @@ function buildListAdvancesResult(
   const allEmployeeBalances = [...data.employees]
     .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode))
     .map((emp) => {
-      const metrics = computeEmployeeAdvanceMetrics(data, emp.id);
+      const metrics = computeEmployeeAdvanceMetrics(
+        { advances: scopedAdvances, payrolls: scopedPayrolls },
+        emp.id,
+        periodFilter
+      );
       return {
         employeeId: emp.id,
         employeeCode: emp.employeeCode,
@@ -522,14 +541,31 @@ function buildListAdvancesResult(
 export async function listAdvances(filters: AdvanceListFilters = {}) {
   if (isPrismaMode()) {
     const db = getDb();
+    const monthPrefix =
+      filters.year !== undefined && filters.month !== undefined
+        ? getMonthPrefix(filters.year, filters.month)
+        : undefined;
+    const periodKey =
+      filters.year !== undefined && filters.month !== undefined
+        ? getPayrollPeriodBounds(filters.year, filters.month).periodKey
+        : undefined;
+
     const [employeeRows, advanceRows, adjustmentRows, payrollRows] =
       await Promise.all([
         db.employee.findMany({ orderBy: { employeeCode: "asc" } }),
         db.advance.findMany({
+          where: monthPrefix
+            ? { advanceDate: { startsWith: monthPrefix } }
+            : undefined,
           orderBy: [{ advanceDate: "desc" }, { createdAt: "desc" }],
         }),
         db.advanceAdjustment.findMany({ orderBy: { createdAt: "desc" } }),
-        db.payroll.findMany({ where: { status: { not: "Draft" } } }),
+        db.payroll.findMany({
+          where: {
+            ...(periodKey ? { periodKey } : {}),
+            status: { not: "Draft" },
+          },
+        }),
       ]);
 
     return buildListAdvancesResult(
@@ -756,19 +792,35 @@ export async function correctOrReverseAdvance(params: {
         }),
       ]);
 
+      const [advYearStr, advMonthStr] = advance.advanceDate.split("-");
+      const advPeriod = {
+        year: Number.parseInt(advYearStr, 10),
+        month: Number.parseInt(advMonthStr, 10),
+      };
+
       const metrics = computeEmployeeAdvanceMetrics(
         {
           advances: empAdvances.map(toAdvanceRecord),
           payrolls: empPayrolls.map(toPayrollRecord),
         },
-        advance.employeeId
+        advance.employeeId,
+        advPeriod
       );
+      const movesToDifferentMonth =
+        params.input.action === "Correction" &&
+        params.input.advanceDate !== undefined &&
+        params.input.advanceDate.slice(0, 7) !== advance.advanceDate.slice(0, 7);
+      const replacementInSameMonthPaise = movesToDifferentMonth
+        ? 0n
+        : newAmountPaise;
       const projectedTotalAdvances =
-        metrics.totalEffectiveAdvancesPaise - oldAmountPaise + newAmountPaise;
+        metrics.totalEffectiveAdvancesPaise -
+        oldAmountPaise +
+        replacementInSameMonthPaise;
 
       if (projectedTotalAdvances < metrics.totalDeductedInPayrollsPaise) {
         throw new WorkforceRuleError(
-          `Cannot ${params.input.action === "Reversal" ? "delete" : "correct"} this advance because ₹${formatPaiseToDecimal(metrics.totalDeductedInPayrollsPaise)} has already been deducted in existing payrolls. Adjust payroll deductions first.`
+          `Cannot ${params.input.action === "Reversal" ? "delete" : "correct"} this advance because ₹${formatPaiseToDecimal(metrics.totalDeductedInPayrollsPaise)} has already been deducted in ${advance.advanceDate.slice(0, 7)} payrolls. Adjust payroll deductions first.`
         );
       }
 
@@ -882,13 +934,32 @@ export async function correctOrReverseAdvance(params: {
           ? parseMoneyToPaise(params.input.newAmount)
           : oldAmountPaise;
 
-    const metrics = computeEmployeeAdvanceMetrics(data, advance.employeeId);
+    const [advYearStr, advMonthStr] = advance.advanceDate.split("-");
+    const advPeriod = {
+      year: Number.parseInt(advYearStr, 10),
+      month: Number.parseInt(advMonthStr, 10),
+    };
+
+    const metrics = computeEmployeeAdvanceMetrics(
+      data,
+      advance.employeeId,
+      advPeriod
+    );
+    const movesToDifferentMonth =
+      params.input.action === "Correction" &&
+      params.input.advanceDate !== undefined &&
+      params.input.advanceDate.slice(0, 7) !== advance.advanceDate.slice(0, 7);
+    const replacementInSameMonthPaise = movesToDifferentMonth
+      ? 0n
+      : newAmountPaise;
     const projectedTotalAdvances =
-      metrics.totalEffectiveAdvancesPaise - oldAmountPaise + newAmountPaise;
+      metrics.totalEffectiveAdvancesPaise -
+      oldAmountPaise +
+      replacementInSameMonthPaise;
 
     if (projectedTotalAdvances < metrics.totalDeductedInPayrollsPaise) {
       throw new WorkforceRuleError(
-        `Cannot ${params.input.action === "Reversal" ? "delete" : "correct"} this advance because ₹${formatPaiseToDecimal(metrics.totalDeductedInPayrollsPaise)} has already been deducted in existing payrolls. Adjust payroll deductions first.`
+        `Cannot ${params.input.action === "Reversal" ? "delete" : "correct"} this advance because ₹${formatPaiseToDecimal(metrics.totalDeductedInPayrollsPaise)} has already been deducted in ${advance.advanceDate.slice(0, 7)} payrolls. Adjust payroll deductions first.`
       );
     }
 
@@ -1027,7 +1098,10 @@ function buildListPayrollsResult(
     const hasMonthAttendance = data.attendance.some(
       (a) => a.employeeId === emp.id && a.date.startsWith(monthPrefix)
     );
-    const advMetrics = computeEmployeeAdvanceMetrics(data, emp.id);
+    const advMetrics = computeEmployeeAdvanceMetrics(data, emp.id, {
+      year: filters.year,
+      month: filters.month,
+    });
     const isEligible =
       emp.status === "Active"
         ? emp.joiningDate <= monthEnd ||
