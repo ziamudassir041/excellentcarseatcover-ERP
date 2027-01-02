@@ -117,9 +117,12 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
   const [search, setSearch] = useState("");
   const [employeeFilter, setEmployeeFilter] = useState("all");
 
-  // Inline quick-entry defaults (shared date and payment method so Enter submits valid records)
-  const [inlineDate, setInlineDate] = useState(getTodayIsoDate());
-  const [inlineMethod, setInlineMethod] = useState<CashTransferMethod>("Cash");
+  // Per-row inline advance entry state (defaults to today's date and Cash)
+  const [defaultDate] = useState(getTodayIsoDate);
+  const [inlineDates, setInlineDates] = useState<Record<string, string>>({});
+  const [inlineMethods, setInlineMethods] = useState<
+    Record<string, CashTransferMethod>
+  >({});
   const [inlineAmounts, setInlineAmounts] = useState<Record<string, string>>(
     {}
   );
@@ -242,11 +245,14 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
       return;
     }
 
+    const rowDate = inlineDates[row.employeeId] ?? defaultDate;
+    const rowMethod = inlineMethods[row.employeeId] ?? "Cash";
+
     const candidatePayload = {
       employeeId: row.employeeId,
-      advanceDate: inlineDate,
+      advanceDate: rowDate,
       amount: rawAmount,
-      paymentMethod: inlineMethod,
+      paymentMethod: rowMethod,
       referenceNumber: "",
       reason: "Staff advance",
     };
@@ -375,47 +381,6 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
                   </Select>
                 </div>
               </div>
-
-              <div className="grid gap-3 rounded-lg border border-border bg-secondary/45 p-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <Label
-                    htmlFor="inlineAdvanceDate"
-                    className="text-xs text-muted-foreground"
-                  >
-                    Advance Date
-                  </Label>
-                  <Input
-                    id="inlineAdvanceDate"
-                    type="date"
-                    value={inlineDate}
-                    onChange={(e) => setInlineDate(e.target.value)}
-                    className="h-8 bg-card text-xs"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <Label className="text-xs text-muted-foreground">
-                    Payment Method
-                  </Label>
-                  <Select
-                    value={inlineMethod}
-                    onValueChange={(v) =>
-                      setInlineMethod(v as CashTransferMethod)
-                    }
-                  >
-                    <SelectTrigger className="h-8 bg-card text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {CASH_TRANSFER_METHODS.map((m) => (
-                        <SelectItem key={m} value={m}>
-                          {m}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
             </CardHeader>
 
             <CardContent>
@@ -443,13 +408,15 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
                       const hasEditableAdvances = row.advances.some(
                         (adv) => adv.status !== "Reversed"
                       );
+                      const rowDate = inlineDates[row.employeeId] ?? defaultDate;
+                      const rowMethod = inlineMethods[row.employeeId] ?? "Cash";
 
                       return (
                         <div
                           key={row.employeeId}
-                          className="rounded-lg border border-border bg-background/60 p-3.5 space-y-3"
+                          className="overflow-hidden rounded-lg border border-border bg-background/60 divide-y divide-border"
                         >
-                          <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start justify-between gap-2 p-3.5">
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Link
@@ -481,42 +448,95 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
                               e.preventDefault();
                               void handleInlineAdvanceSubmit(row);
                             }}
-                            className="flex items-center gap-2"
+                            className="divide-y divide-border"
                           >
-                            <Input
-                              type="text"
-                              inputMode="decimal"
-                              value={inlineAmounts[row.employeeId] ?? ""}
-                              onChange={(e) =>
-                                setInlineAmounts((prev) => ({
-                                  ...prev,
-                                  [row.employeeId]: e.target.value,
-                                }))
-                              }
-                              placeholder="Enter amount"
-                              disabled={isSubmitting}
-                              aria-label={`Add advance amount for ${row.fullName}`}
-                              className="h-9"
-                            />
-                            <Button
-                              type="submit"
-                              size="sm"
-                              variant="outline"
-                              className="shrink-0"
-                              disabled={
-                                isSubmitting ||
-                                !(inlineAmounts[row.employeeId] ?? "").trim()
-                              }
-                            >
-                              {isSubmitting ? (
-                                <Loader2 className="size-3.5 animate-spin" />
-                              ) : (
-                                "Add"
-                              )}
-                            </Button>
+                            <div className="flex items-center gap-2 p-3.5">
+                              <Input
+                                type="text"
+                                inputMode="decimal"
+                                value={inlineAmounts[row.employeeId] ?? ""}
+                                onChange={(e) =>
+                                  setInlineAmounts((prev) => ({
+                                    ...prev,
+                                    [row.employeeId]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Enter amount"
+                                disabled={isSubmitting}
+                                aria-label={`Add advance amount for ${row.fullName}`}
+                                className="h-9 bg-card"
+                              />
+                              <Button
+                                type="submit"
+                                size="sm"
+                                variant="outline"
+                                className="shrink-0"
+                                disabled={
+                                  isSubmitting ||
+                                  !(inlineAmounts[row.employeeId] ?? "").trim()
+                                }
+                              >
+                                {isSubmitting ? (
+                                  <Loader2 className="size-3.5 animate-spin" />
+                                ) : (
+                                  "Add"
+                                )}
+                              </Button>
+                            </div>
+
+                            <div className="grid grid-cols-2 divide-x divide-border">
+                              <div className="space-y-1 p-3">
+                                <Label
+                                  htmlFor={`mobileAdvDate-${row.employeeId}`}
+                                  className="text-[11px] font-medium text-muted-foreground"
+                                >
+                                  Advance date
+                                </Label>
+                                <Input
+                                  id={`mobileAdvDate-${row.employeeId}`}
+                                  type="date"
+                                  value={rowDate}
+                                  disabled={isSubmitting}
+                                  onChange={(e) =>
+                                    setInlineDates((prev) => ({
+                                      ...prev,
+                                      [row.employeeId]: e.target.value,
+                                    }))
+                                  }
+                                  className="h-8 bg-card px-2 text-xs"
+                                />
+                              </div>
+
+                              <div className="space-y-1 p-3">
+                                <Label className="text-[11px] font-medium text-muted-foreground">
+                                  Payment method
+                                </Label>
+                                <Select
+                                  value={rowMethod}
+                                  disabled={isSubmitting}
+                                  onValueChange={(v) =>
+                                    setInlineMethods((prev) => ({
+                                      ...prev,
+                                      [row.employeeId]: v as CashTransferMethod,
+                                    }))
+                                  }
+                                >
+                                  <SelectTrigger className="h-8 bg-card text-xs">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {CASH_TRANSFER_METHODS.map((m) => (
+                                      <SelectItem key={m} value={m}>
+                                        {m}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            </div>
                           </form>
 
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-2 gap-2 p-3.5">
                             <Button
                               type="button"
                               size="sm"
@@ -565,6 +585,10 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
                           const hasEditableAdvances = row.advances.some(
                             (adv) => adv.status !== "Reversed"
                           );
+                          const rowDate =
+                            inlineDates[row.employeeId] ?? defaultDate;
+                          const rowMethod =
+                            inlineMethods[row.employeeId] ?? "Cash";
 
                           return (
                             <TableRow key={row.employeeId}>
@@ -585,46 +609,91 @@ export function AdvancesManager({ initialData }: AdvancesManagerProps) {
                                 </p>
                               </TableCell>
 
-                              <TableCell className="min-w-52">
+                              <TableCell className="min-w-64">
                                 <form
                                   onSubmit={(e) => {
                                     e.preventDefault();
                                     void handleInlineAdvanceSubmit(row);
                                   }}
-                                  className="flex items-center gap-2 max-w-xs"
+                                  className="space-y-2 max-w-sm"
                                 >
-                                  <Input
-                                    type="text"
-                                    inputMode="decimal"
-                                    value={inlineAmounts[row.employeeId] ?? ""}
-                                    onChange={(e) =>
-                                      setInlineAmounts((prev) => ({
-                                        ...prev,
-                                        [row.employeeId]: e.target.value,
-                                      }))
-                                    }
-                                    placeholder="Enter amount"
-                                    disabled={isSubmitting}
-                                    aria-label={`Add advance amount for ${row.fullName}`}
-                                    className="h-9"
-                                  />
-                                  <Button
-                                    type="submit"
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={
-                                      isSubmitting ||
-                                      !(
+                                  <div className="flex items-center gap-2">
+                                    <Input
+                                      type="text"
+                                      inputMode="decimal"
+                                      value={
                                         inlineAmounts[row.employeeId] ?? ""
-                                      ).trim()
-                                    }
-                                  >
-                                    {isSubmitting ? (
-                                      <Loader2 className="size-3.5 animate-spin" />
-                                    ) : (
-                                      "Add"
-                                    )}
-                                  </Button>
+                                      }
+                                      onChange={(e) =>
+                                        setInlineAmounts((prev) => ({
+                                          ...prev,
+                                          [row.employeeId]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="Enter amount"
+                                      disabled={isSubmitting}
+                                      aria-label={`Add advance amount for ${row.fullName}`}
+                                      className="h-9"
+                                    />
+                                    <Button
+                                      type="submit"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={
+                                        isSubmitting ||
+                                        !(
+                                          inlineAmounts[row.employeeId] ?? ""
+                                        ).trim()
+                                      }
+                                    >
+                                      {isSubmitting ? (
+                                        <Loader2 className="size-3.5 animate-spin" />
+                                      ) : (
+                                        "Add"
+                                      )}
+                                    </Button>
+                                  </div>
+
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <Input
+                                      type="date"
+                                      value={rowDate}
+                                      disabled={isSubmitting}
+                                      aria-label={`Advance date for ${row.fullName}`}
+                                      onChange={(e) =>
+                                        setInlineDates((prev) => ({
+                                          ...prev,
+                                          [row.employeeId]: e.target.value,
+                                        }))
+                                      }
+                                      className="h-8 px-2 text-xs"
+                                    />
+                                    <Select
+                                      value={rowMethod}
+                                      disabled={isSubmitting}
+                                      onValueChange={(v) =>
+                                        setInlineMethods((prev) => ({
+                                          ...prev,
+                                          [row.employeeId]:
+                                            v as CashTransferMethod,
+                                        }))
+                                      }
+                                    >
+                                      <SelectTrigger
+                                        aria-label={`Payment method for ${row.fullName}`}
+                                        className="h-8 text-xs"
+                                      >
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        {CASH_TRANSFER_METHODS.map((m) => (
+                                          <SelectItem key={m} value={m}>
+                                            {m}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
                                 </form>
                               </TableCell>
 
