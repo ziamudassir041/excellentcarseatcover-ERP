@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  ChevronRight,
   Download,
   FileSpreadsheet,
   Loader2,
@@ -37,6 +38,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Select,
   SelectContent,
@@ -116,6 +124,9 @@ export function PayrollManager({
   const [generating, setGenerating] = useState(false);
   const [switchingModeId, setSwitchingModeId] = useState<string | null>(null);
   const [payingId, setPayingId] = useState<string | null>(null);
+  const [selectedMobilePayrollId, setSelectedMobilePayrollId] = useState<
+    string | null
+  >(null);
 
   const fetchPayrolls = useCallback(
     async (
@@ -234,6 +245,22 @@ export function PayrollManager({
       setPayingId(null);
     }
   }
+
+  useEffect(() => {
+    const mql = window.matchMedia("(min-width: 768px)");
+    const handleChange = (e: MediaQueryListEvent) => {
+      if (e.matches) {
+        setSelectedMobilePayrollId(null);
+      }
+    };
+    mql.addEventListener("change", handleChange);
+    return () => mql.removeEventListener("change", handleChange);
+  }, []);
+
+  const selectedMobilePayroll =
+    selectedMobilePayrollId !== null
+      ? (data.payrolls.find((row) => row.id === selectedMobilePayrollId) ?? null)
+      : null;
 
   const yearOptions = [initialYear - 1, initialYear, initialYear + 1];
 
@@ -368,153 +395,30 @@ export function PayrollManager({
           ) : (
             <div>
               {/* Mobile Payroll Cards (<768px) */}
-              <div className="space-y-3 md:hidden">
+              <div className="space-y-2 md:hidden">
                 {data.payrolls.map((p) => {
-                  const isEditable =
-                    p.status === "Draft" || p.status === "Under Review";
                   const isPaid = p.status === "Paid";
-                  const isPaying = payingId === p.id;
-                  const salaryMode: SalaryCalculationMode =
-                    p.salaryMode ?? "Regular";
-                  const isSwitching = switchingModeId === p.id;
 
                   return (
-                    <div
+                    <button
                       key={p.id}
-                      className="rounded-lg border border-border bg-background/60 p-3.5 space-y-3"
+                      type="button"
+                      onClick={() => setSelectedMobilePayrollId(p.id)}
+                      className="flex w-full items-center justify-between gap-3 rounded-lg border border-border bg-background/60 px-4 py-3 text-left transition-colors hover:bg-accent/50 active:bg-accent cursor-pointer"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <Link
-                            href={`/employees/${p.employeeId}`}
-                            className="font-semibold text-foreground hover:text-primary hover:underline block truncate"
-                          >
-                            {p.employeeName}
-                          </Link>
-                          <p className="font-mono text-xs text-muted-foreground">
-                            {p.employeeCode} · {p.payrollCode}
-                          </p>
-                        </div>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-foreground truncate">
+                          {p.employeeName}
+                        </p>
+                        <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+                          {p.employeeCode} · {p.payrollCode}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
                         {isPaid ? <Badge variant="success">Paid</Badge> : null}
+                        <ChevronRight className="size-4 text-muted-foreground" />
                       </div>
-
-                      <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs">
-                        <span className="text-muted-foreground font-medium">
-                          Salary Mode
-                        </span>
-                        <div
-                          className="inline-flex rounded-md border border-border bg-secondary/60 p-0.5"
-                          role="group"
-                          aria-label={`Salary mode for ${p.employeeName}`}
-                        >
-                          {SALARY_CALCULATION_MODES.map((modeOption) => (
-                            <button
-                              key={modeOption}
-                              type="button"
-                              disabled={isSwitching}
-                              onClick={() =>
-                                void handleSalaryModeChange(p, modeOption)
-                              }
-                              className={cn(
-                                "rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60",
-                                salaryMode === modeOption
-                                  ? "bg-primary text-primary-foreground shadow-xs"
-                                  : "text-muted-foreground hover:text-foreground",
-                                !isEditable && salaryMode !== modeOption
-                                  ? "opacity-50"
-                                  : ""
-                              )}
-                            >
-                              {modeOption}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2 rounded-md border border-border bg-card p-2.5 text-xs">
-                        <div>
-                          <span className="text-muted-foreground">
-                            Monthly Rate
-                          </span>
-                          <p className="font-medium text-foreground">
-                            {formatINR(p.monthlySalary)}
-                            {p.isProrated ? " (Prorated)" : ""}
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">
-                            {salaryMode === "Irregular"
-                              ? "Present / Salary Basis"
-                              : "Payable / Salary Basis"}
-                          </span>
-                          <p className="font-medium text-foreground">
-                            {p.payableDays} / 30 d
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">
-                            Earned Salary
-                          </span>
-                          <p className="font-medium text-foreground">
-                            {formatINR(p.earnedSalary)}
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">Advance</span>
-                          <p className="font-medium text-foreground">
-                            {formatINR(p.advanceDeduction)}
-                            {p.availableAdvanceBalance !==
-                            p.advanceDeduction ? (
-                              <span className="ml-1 text-[11px] font-normal text-muted-foreground">
-                                (of {formatINR(p.availableAdvanceBalance)})
-                              </span>
-                            ) : null}
-                          </p>
-                        </div>
-                        <div className="col-span-2 flex items-center justify-between border-t border-border/60 pt-2">
-                          <span className="text-muted-foreground">
-                            Net Salary
-                          </span>
-                          <p className="font-semibold text-foreground">
-                            {formatINR(p.netSalary)}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {isPaid ? (
-                          <div className="flex-1">
-                            <Badge variant="success">Paid</Badge>
-                          </div>
-                        ) : (
-                          <Button
-                            size="sm"
-                            className="flex-1"
-                            disabled={isPaying}
-                            onClick={() => void handleMarkPaid(p)}
-                          >
-                            {isPaying ? (
-                              <>
-                                <Loader2 className="size-3.5 animate-spin" />
-                                Paying...
-                              </>
-                            ) : (
-                              "Pay"
-                            )}
-                          </Button>
-                        )}
-                        <Button asChild size="sm" variant="outline">
-                          <a
-                            href={`/api/payroll/${p.id}/payslip`}
-                            download
-                            title="Download PDF Payslip"
-                          >
-                            <Download className="size-3.5" />
-                            PDF
-                          </a>
-                        </Button>
-                      </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -691,6 +595,226 @@ export function PayrollManager({
           )}
         </CardContent>
       </Card>
+
+      {/* Mobile Employee Payroll Detail Dialog (<768px) */}
+      <Dialog
+        open={Boolean(selectedMobilePayroll)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedMobilePayrollId(null);
+        }}
+      >
+        <DialogContent className="p-0 overflow-hidden sm:max-w-md md:hidden">
+          {selectedMobilePayroll
+            ? (() => {
+                const p = selectedMobilePayroll;
+                const isEditable =
+                  p.status === "Draft" || p.status === "Under Review";
+                const isPaid = p.status === "Paid";
+                const isPaying = payingId === p.id;
+                const salaryMode: SalaryCalculationMode =
+                  p.salaryMode ?? "Regular";
+                const isSwitching = switchingModeId === p.id;
+                const absentTotal = p.absentDays + p.unpaidLeaveDays;
+
+                return (
+                  <div className="divide-y divide-border text-sm">
+                    <DialogHeader className="p-4 pb-3">
+                      <DialogTitle className="text-base">
+                        <Link
+                          href={`/employees/${p.employeeId}`}
+                          className="hover:text-primary hover:underline"
+                        >
+                          {p.employeeName}
+                        </Link>
+                      </DialogTitle>
+                      <DialogDescription className="font-mono text-xs">
+                        {p.employeeCode} · {p.payrollCode}
+                      </DialogDescription>
+                    </DialogHeader>
+
+                    <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+                      <span className="text-xs font-semibold text-muted-foreground">
+                        Salary Mode
+                      </span>
+                      <div
+                        className="inline-flex rounded-md border border-border bg-secondary/60 p-0.5"
+                        role="group"
+                        aria-label={`Salary mode for ${p.employeeName}`}
+                      >
+                        {SALARY_CALCULATION_MODES.map((modeOption) => (
+                          <button
+                            key={modeOption}
+                            type="button"
+                            disabled={isSwitching}
+                            onClick={() =>
+                              void handleSalaryModeChange(p, modeOption)
+                            }
+                            className={cn(
+                              "rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60",
+                              salaryMode === modeOption
+                                ? "bg-primary text-primary-foreground shadow-xs"
+                                : "text-muted-foreground hover:text-foreground",
+                              !isEditable && salaryMode !== modeOption
+                                ? "opacity-50"
+                                : ""
+                            )}
+                          >
+                            {modeOption}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 divide-x divide-border text-center">
+                      <div className="px-2 py-3">
+                        <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Working
+                        </span>
+                        <p className="mt-1 text-base font-semibold text-foreground">
+                          {p.workingDays}
+                        </p>
+                      </div>
+                      <div className="px-2 py-3">
+                        <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Present
+                        </span>
+                        <p className="mt-1 text-base font-semibold text-foreground">
+                          {p.presentDays}
+                        </p>
+                      </div>
+                      <div className="px-2 py-3">
+                        <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Absent
+                        </span>
+                        <p className="mt-1 text-base font-semibold text-foreground">
+                          {absentTotal}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 divide-x divide-border">
+                      <div className="p-3.5">
+                        <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Monthly Salary
+                        </span>
+                        <p className="mt-1 font-semibold text-foreground">
+                          {formatINR(p.monthlySalary)}
+                        </p>
+                        {p.isProrated ? (
+                          <Badge
+                            variant="warning"
+                            className="mt-1 text-[10px]"
+                          >
+                            Prorated
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <div className="p-3.5">
+                        <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Payable
+                        </span>
+                        <p className="mt-1 font-semibold text-foreground">
+                          {p.payableDays}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 divide-x divide-border">
+                      <div className="p-3.5">
+                        <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Earned Salary
+                        </span>
+                        <p className="mt-1 font-semibold text-foreground">
+                          {formatINR(p.earnedSalary)}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          {salaryMode === "Irregular"
+                            ? `${formatINR(p.dailySalary)}/day × ${p.presentDays}d`
+                            : absentTotal === 0
+                              ? "Full month"
+                              : `${formatINR(p.dailySalary)}/day × ${p.payableDays}d`}
+                        </p>
+                      </div>
+                      <div className="p-3.5">
+                        <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Advance
+                        </span>
+                        <p className="mt-1 font-semibold text-foreground">
+                          {formatINR(p.advanceDeduction)}
+                        </p>
+                        {p.availableAdvanceBalance !== p.advanceDeduction ? (
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            Taken: {formatINR(p.availableAdvanceBalance)}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 divide-x divide-border">
+                      <div className="p-3.5">
+                        <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Net Salary
+                        </span>
+                        <p className="mt-1 text-base font-bold text-foreground">
+                          {formatINR(p.netSalary)}
+                        </p>
+                        {p.adjustmentTotal !== "0.00" ? (
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            Adj: {p.adjustmentTotal}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-col justify-between p-3.5">
+                        <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Paid
+                        </span>
+                        <div className="mt-1.5">
+                          {isPaid ? (
+                            <Badge variant="success">Paid</Badge>
+                          ) : (
+                            <Button
+                              size="sm"
+                              className="w-full"
+                              disabled={isPaying}
+                              onClick={() => void handleMarkPaid(p)}
+                            >
+                              {isPaying ? (
+                                <>
+                                  <Loader2 className="size-3.5 animate-spin" />
+                                  Paying...
+                                </>
+                              ) : (
+                                "Pay"
+                              )}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5">
+                      <Button
+                        asChild
+                        size="sm"
+                        variant="outline"
+                        className="w-full"
+                      >
+                        <a
+                          href={`/api/payroll/${p.id}/payslip`}
+                          download
+                          title="Download PDF Payslip"
+                        >
+                          <Download className="size-3.5" />
+                          PDF
+                        </a>
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })()
+            : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
