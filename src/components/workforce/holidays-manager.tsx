@@ -18,6 +18,7 @@ import {
   type CreateHolidayInput,
 } from "@/lib/validators/workforce";
 import {
+  formatDisplayDate,
   formatIsoDateParts,
   getDaysInMonth,
   getDayOfWeekUtc,
@@ -276,12 +277,13 @@ export function HolidaysManager({
         }
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="flex w-full gap-3 overflow-x-auto pb-1 snap-x snap-mandatory sm:grid sm:grid-cols-2 sm:gap-4 sm:overflow-visible sm:pb-0 xl:grid-cols-4">
         <StatCard
           title="Calendar Days"
           value={data.workingDaysSummary.totalCalendarDays}
           subtitle={`${MONTH_NAMES[data.workingDaysSummary.month - 1]} ${data.workingDaysSummary.year}`}
           icon={CalendarDays}
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
         <StatCard
           title="Sundays (Auto)"
@@ -289,6 +291,7 @@ export function HolidaysManager({
           subtitle="Unpaid weekly offs"
           icon={CalendarDays}
           tone="warning"
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
         <StatCard
           title="Non-Sunday Holidays"
@@ -299,6 +302,7 @@ export function HolidaysManager({
               : "Paid holidays deducted from working days"
           }
           icon={CalendarDays}
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
         <StatCard
           title="Working Days"
@@ -306,6 +310,7 @@ export function HolidaysManager({
           subtitle="Total − Sundays − Non-Sunday Holidays"
           icon={CalendarDays}
           tone="success"
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
       </div>
 
@@ -454,7 +459,7 @@ export function HolidaysManager({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-xs font-semibold text-primary">
-                      {holiday.date}
+                      {formatDisplayDate(holiday.date)}
                     </span>
                     <HolidayTypeBadge type={holiday.type} />
                   </div>
@@ -530,7 +535,7 @@ export function HolidaysManager({
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <p className="font-mono text-xs font-semibold text-primary">
-                            {holiday.date}
+                            {formatDisplayDate(holiday.date)}
                           </p>
                           <p className="font-medium text-foreground">
                             {holiday.name}
@@ -596,7 +601,7 @@ export function HolidaysManager({
                       return (
                         <TableRow key={holiday.id}>
                           <TableCell className="font-mono text-xs whitespace-nowrap">
-                            {holiday.date}
+                            {formatDisplayDate(holiday.date)}
                           </TableCell>
                           <TableCell className="font-medium">
                             {holiday.name}

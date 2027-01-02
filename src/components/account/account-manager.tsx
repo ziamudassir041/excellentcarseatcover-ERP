@@ -2,11 +2,14 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { format } from "date-fns";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { KeyRound, Loader2, Plus, ShieldCheck, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
+import {
+  formatDisplayDate,
+  formatDisplayDateTime,
+} from "@/lib/workforce/calculations";
 import {
   changePasswordSchema,
   createUserSchema,
@@ -165,8 +168,8 @@ export function AccountManager({
             </div>
             <div className="flex justify-between gap-2">
               <span className="text-muted-foreground">Session Expires</span>
-              <span className="font-mono text-xs">
-                {format(new Date(sessionExpiresAt), "dd MMM yyyy, HH:mm")}
+              <span className="font-mono text-xs" suppressHydrationWarning>
+                {formatDisplayDateTime(sessionExpiresAt)}
               </span>
             </div>
           </CardContent>
@@ -372,7 +375,10 @@ export function AccountManager({
                   </Badge>
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  Created {format(new Date(account.createdAt), "dd MMM yyyy")}
+                  Created{" "}
+                  <span suppressHydrationWarning>
+                    {formatDisplayDate(account.createdAt)}
+                  </span>
                 </p>
               </div>
             ))}
@@ -408,7 +414,9 @@ export function AccountManager({
                       </Badge>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
-                      {format(new Date(account.createdAt), "dd MMM yyyy")}
+                      <span suppressHydrationWarning>
+                        {formatDisplayDate(account.createdAt)}
+                      </span>
                     </TableCell>
                   </TableRow>
                 ))}

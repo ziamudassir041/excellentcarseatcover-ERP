@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { format } from "date-fns";
 import {
   Activity,
   CheckCircle2,
@@ -16,6 +15,7 @@ import { isEmailDeliveryConfigured } from "@/lib/email";
 import { getDataStorageMode } from "@/lib/env";
 import { listEmployees } from "@/lib/services/workforce-service";
 import { getAuthStore } from "@/lib/stores/auth-store";
+import { formatDisplayDateTime } from "@/lib/workforce/calculations";
 import { PageHeader } from "@/components/erp/page-header";
 import { StatCard } from "@/components/erp/stat-card";
 import { EmptyState } from "@/components/erp/empty-state";
@@ -124,12 +124,13 @@ export default async function DashboardPage() {
         }
       />
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="flex w-full gap-3 overflow-x-auto pb-1 snap-x snap-mandatory sm:grid sm:grid-cols-3 sm:gap-4 sm:overflow-visible sm:pb-0">
         <StatCard
           title="Total Employees"
           value={employeeStats.totalCount}
           subtitle="All staff profiles recorded"
           icon={Users}
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
         <StatCard
           title="Active Employees"
@@ -137,6 +138,7 @@ export default async function DashboardPage() {
           subtitle="Eligible for daily attendance"
           icon={UserCheck}
           tone="success"
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
         <StatCard
           title="Inactive Employees"
@@ -144,15 +146,17 @@ export default async function DashboardPage() {
           subtitle="History retained; blocked from new marks"
           icon={UserX}
           tone="warning"
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="flex w-full gap-3 overflow-x-auto pb-1 snap-x snap-mandatory sm:grid sm:grid-cols-2 sm:gap-4 sm:overflow-visible sm:pb-0 xl:grid-cols-4">
         <StatCard
           title="ERP Login Accounts"
           value={totalUsers}
           subtitle="Unified ERP access (no RBAC)"
           icon={Users}
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
         <StatCard
           title="Active Sessions"
@@ -164,12 +168,14 @@ export default async function DashboardPage() {
           }
           icon={KeyRound}
           tone="success"
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
         <StatCard
           title="Security Audit Events"
           value={totalAuditEvents}
           subtitle="Recorded authentication events"
           icon={Activity}
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
         <StatCard
           title="Password Reset Email"
@@ -181,6 +187,7 @@ export default async function DashboardPage() {
           }
           icon={Mail}
           tone={emailConfigured ? "success" : "warning"}
+          className="min-w-[220px] shrink-0 snap-start sm:min-w-0"
         />
       </div>
 
@@ -218,7 +225,7 @@ export default async function DashboardPage() {
                           {entry.action}
                         </Badge>
                         <span className="text-[11px] text-muted-foreground">
-                          {format(entry.createdAt, "dd MMM yyyy, HH:mm")}
+                          {formatDisplayDateTime(entry.createdAt)}
                         </span>
                       </div>
                       <div className="text-xs">
@@ -283,7 +290,7 @@ export default async function DashboardPage() {
                             {entry.entityType}
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
-                            {format(entry.createdAt, "dd MMM yyyy, HH:mm")}
+                            {formatDisplayDateTime(entry.createdAt)}
                           </TableCell>
                         </TableRow>
                       ))}

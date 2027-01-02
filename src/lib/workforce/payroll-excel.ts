@@ -3,7 +3,11 @@ import type {
   JsonPayrollRecord,
   JsonSalaryPaymentRecord,
 } from "../stores/json-store";
-import { formatPaiseToDecimal, parseMoneyToPaise } from "./calculations";
+import {
+  formatDisplayDate,
+  formatPaiseToDecimal,
+  parseMoneyToPaise,
+} from "./calculations";
 
 const MONTH_NAMES = [
   "January",
@@ -53,7 +57,6 @@ export async function generatePayrollExcelBuffer(params: {
     "Prorated",
     "Working Days",
     "Present",
-    "Paid Leave",
     "Absent / Unpaid",
     "Payable Days",
     "Earned Salary (INR)",
@@ -96,7 +99,6 @@ export async function generatePayrollExcelBuffer(params: {
       p.isProrated ? "Yes" : "No",
       p.workingDays,
       p.presentDays,
-      p.paidLeaveDays,
       p.absentDays + p.unpaidLeaveDays,
       p.payableDays,
       moneyAsNumber(p.earnedSalary),
@@ -111,7 +113,6 @@ export async function generatePayrollExcelBuffer(params: {
 
   const totalsRow = sheet.addRow([
     "TOTAL",
-    "",
     "",
     "",
     "",
@@ -164,7 +165,7 @@ export async function generatePayrollExcelBuffer(params: {
       p?.payrollCode ?? "",
       p?.employeeCode ?? "",
       p?.employeeName ?? "",
-      sp.paymentDate,
+      formatDisplayDate(sp.paymentDate),
       sp.paymentMethod,
       sp.referenceNumber || "-",
       moneyAsNumber(sp.amount),

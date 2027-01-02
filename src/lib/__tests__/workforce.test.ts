@@ -29,6 +29,8 @@ import {
   calculateEmployeeMonthlySalaryPreview,
   calculateMonthWorkingDays,
   countSundaysInMonth,
+  formatDisplayDate,
+  formatDisplayMonthYear,
   getDaysInMonth,
   isLeapYear,
   isSunday,
@@ -62,6 +64,13 @@ test("calendar utilities handle leap years, month lengths, and Sunday detection 
   assert.equal(countSundaysInMonth(2026, 12), 4);
   // March 2026 has 5 Sundays (1, 8, 15, 22, 29)
   assert.equal(countSundaysInMonth(2026, 3), 5);
+
+  // Display date format D-M-YYYY across application
+  assert.equal(formatDisplayDate("2027-01-01"), "1-1-2027");
+  assert.equal(formatDisplayDate("2027-01-02"), "2-1-2027");
+  assert.equal(formatDisplayDate("2026-12-29"), "29-12-2026");
+  assert.equal(formatDisplayMonthYear("2027-01"), "1-2027");
+  assert.equal(formatDisplayMonthYear("2026-12-29"), "12-2026");
 });
 
 test("working days and decimal-safe salary preview match ERP formulas without Sunday double deduction", () => {

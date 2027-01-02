@@ -3,7 +3,6 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { format } from "date-fns";
 import {
   ArrowLeft,
   CalendarCheck2,
@@ -27,6 +26,9 @@ import type {
   SalaryCalculationMode,
 } from "@/lib/stores/json-store";
 import {
+  formatDisplayDate,
+  formatDisplayDateTime,
+  formatDisplayMonthYear,
   formatINR,
   type MonthlyAttendanceStats,
   type MonthWorkingDaysSummary,
@@ -171,7 +173,7 @@ export function EmployeeDetailView({
     <div className="space-y-6">
       <PageHeader
         title={`${employee.fullName} (${employee.employeeCode})`}
-        description={`${employee.designation} · Joined ${employee.joiningDate}`}
+        description={`${employee.designation} · Joined ${formatDisplayDate(employee.joiningDate)}`}
         actions={
           <>
             <Button asChild variant="outline">
@@ -297,7 +299,7 @@ export function EmployeeDetailView({
             </div>
             <div className="flex justify-between gap-2 border-b border-border pb-2">
               <span className="text-muted-foreground">Joining Date</span>
-              <span>{employee.joiningDate}</span>
+              <span>{formatDisplayDate(employee.joiningDate)}</span>
             </div>
             <div className="flex justify-between gap-2 border-b border-border pb-2">
               <span className="text-muted-foreground">Current Salary</span>
@@ -434,7 +436,8 @@ export function EmployeeDetailView({
                   {monthOverview.salaryPreview.salaryPeriods.map((period) => (
                     <TableRow key={`${period.startDate}-${period.endDate}`}>
                       <TableCell className="font-mono text-xs">
-                        {period.startDate} → {period.endDate}
+                        {formatDisplayDate(period.startDate)} →{" "}
+                        {formatDisplayDate(period.endDate)}
                       </TableCell>
                       <TableCell className="text-xs">
                         {formatINR(period.monthlySalary)}
@@ -451,17 +454,11 @@ export function EmployeeDetailView({
               </Table>
             ) : null}
 
-            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+            <div className="grid grid-cols-3 gap-2 text-xs">
               <div className="rounded border border-border px-2.5 py-2">
                 <span className="text-muted-foreground">Present:</span>{" "}
                 <strong className="text-foreground">
                   {monthOverview.attendanceSummary.presentDays}
-                </strong>
-              </div>
-              <div className="rounded border border-border px-2.5 py-2">
-                <span className="text-muted-foreground">Paid Leave:</span>{" "}
-                <strong className="text-foreground">
-                  {monthOverview.attendanceSummary.paidLeaveDays}
                 </strong>
               </div>
               <div className="rounded border border-border px-2.5 py-2">
@@ -522,7 +519,7 @@ export function EmployeeDetailView({
                   {payrollHistory.map((p) => (
                     <TableRow key={p.id}>
                       <TableCell className="font-mono text-xs">
-                        {p.periodKey}
+                        {formatDisplayMonthYear(p.periodKey)}
                       </TableCell>
                       <TableCell className="text-xs">
                         {formatINR(p.earnedSalary)}
@@ -595,7 +592,7 @@ export function EmployeeDetailView({
                           {adv.advanceCode}
                         </TableCell>
                         <TableCell className="font-mono text-xs">
-                          {adv.advanceDate}
+                          {formatDisplayDate(adv.advanceDate)}
                         </TableCell>
                         <TableCell className="text-xs font-medium">
                           {formatINR(adv.amount)}
@@ -635,7 +632,7 @@ export function EmployeeDetailView({
                           {sp.paymentCode}
                         </TableCell>
                         <TableCell className="font-mono text-xs">
-                          {sp.paymentDate}
+                          {formatDisplayDate(sp.paymentDate)}
                         </TableCell>
                         <TableCell className="text-xs">
                           {sp.paymentMethod}
@@ -685,7 +682,7 @@ export function EmployeeDetailView({
                   {salaryHistory.map((item) => (
                     <TableRow key={item.id}>
                       <TableCell className="whitespace-nowrap text-xs">
-                        {item.effectiveDate}
+                        {formatDisplayDate(item.effectiveDate)}
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                         {item.previousSalary
@@ -737,7 +734,7 @@ export function EmployeeDetailView({
                   {attendanceHistory.slice(0, 31).map((record) => (
                     <TableRow key={record.id}>
                       <TableCell className="font-mono text-xs whitespace-nowrap">
-                        {record.date}
+                        {formatDisplayDate(record.date)}
                       </TableCell>
                       <TableCell>
                         <AttendanceStatusBadge status={record.status} />
@@ -746,7 +743,9 @@ export function EmployeeDetailView({
                         {record.notes || "—"}
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
-                        {format(new Date(record.updatedAt), "dd MMM, HH:mm")}
+                        <span suppressHydrationWarning>
+                          {formatDisplayDateTime(record.updatedAt)}
+                        </span>
                       </TableCell>
                     </TableRow>
                   ))}

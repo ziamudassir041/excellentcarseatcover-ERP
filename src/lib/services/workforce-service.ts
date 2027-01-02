@@ -30,6 +30,7 @@ import {
 } from "../stores/prisma-workforce-mappers";
 import {
   calculateMonthWorkingDays,
+  formatDisplayDate,
   formatIsoDateParts,
   formatPaiseToDecimal,
   getDaysInMonth,
@@ -941,7 +942,7 @@ export async function createHolidayRecord(params: {
         });
         if (duplicate) {
           throw new WorkforceConflictError(
-            `A holiday (${duplicate.name}) is already scheduled on ${params.input.date}.`
+            `A holiday (${duplicate.name}) is already scheduled on ${formatDisplayDate(params.input.date)}.`
           );
         }
 
@@ -974,7 +975,7 @@ export async function createHolidayRecord(params: {
     } catch (error) {
       if (isPrismaUniqueConstraintError(error)) {
         throw new WorkforceConflictError(
-          `A holiday is already scheduled on ${params.input.date}.`
+          `A holiday is already scheduled on ${formatDisplayDate(params.input.date)}.`
         );
       }
       throw error;
@@ -985,7 +986,7 @@ export async function createHolidayRecord(params: {
     const duplicate = data.holidays.find((h) => h.date === params.input.date);
     if (duplicate) {
       throw new WorkforceConflictError(
-        `A holiday (${duplicate.name}) is already scheduled on ${params.input.date}.`
+        `A holiday (${duplicate.name}) is already scheduled on ${formatDisplayDate(params.input.date)}.`
       );
     }
 
@@ -1051,7 +1052,7 @@ export async function updateHolidayRecord(params: {
           });
           if (collision) {
             throw new WorkforceConflictError(
-              `Another holiday (${collision.name}) already exists on ${params.input.date}.`
+              `Another holiday (${collision.name}) already exists on ${formatDisplayDate(params.input.date)}.`
             );
           }
         }
@@ -1092,7 +1093,7 @@ export async function updateHolidayRecord(params: {
     } catch (error) {
       if (isPrismaUniqueConstraintError(error)) {
         throw new WorkforceConflictError(
-          `Another holiday already exists on ${params.input.date}.`
+          `Another holiday already exists on ${formatDisplayDate(params.input.date)}.`
         );
       }
       throw error;
@@ -1111,7 +1112,7 @@ export async function updateHolidayRecord(params: {
       );
       if (collision) {
         throw new WorkforceConflictError(
-          `Another holiday (${collision.name}) already exists on ${params.input.date}.`
+          `Another holiday (${collision.name}) already exists on ${formatDisplayDate(params.input.date)}.`
         );
       }
       holiday.date = params.input.date;
@@ -1209,7 +1210,7 @@ export async function deleteHolidayRecord(params: {
 function assertValidStatusForDate(date: string, status: AttendanceStatus) {
   if (isSunday(date) && status !== "Sunday / Weekly Off") {
     throw new WorkforceRuleError(
-      `${date} is a Sunday (weekly off). Sundays cannot be marked as "${status}".`
+      `${formatDisplayDate(date)} is a Sunday (weekly off). Sundays cannot be marked as "${status}".`
     );
   }
 }
@@ -1252,7 +1253,7 @@ export async function recordSingleAttendance(params: {
         });
         if (duplicate) {
           throw new WorkforceConflictError(
-            `Attendance is already recorded for ${employee.fullName} on ${params.input.date}. Edit the existing entry instead.`
+            `Attendance is already recorded for ${employee.fullName} on ${formatDisplayDate(params.input.date)}. Edit the existing entry instead.`
           );
         }
 
@@ -1286,7 +1287,7 @@ export async function recordSingleAttendance(params: {
     } catch (error) {
       if (isPrismaUniqueConstraintError(error)) {
         throw new WorkforceConflictError(
-          `Attendance is already recorded on ${params.input.date}. Edit the existing entry instead.`
+          `Attendance is already recorded on ${formatDisplayDate(params.input.date)}. Edit the existing entry instead.`
         );
       }
       throw error;
@@ -1314,7 +1315,7 @@ export async function recordSingleAttendance(params: {
     );
     if (duplicate) {
       throw new WorkforceConflictError(
-        `Attendance is already recorded for ${employee.fullName} on ${params.input.date}. Edit the existing entry instead.`
+        `Attendance is already recorded for ${employee.fullName} on ${formatDisplayDate(params.input.date)}. Edit the existing entry instead.`
       );
     }
 
@@ -1399,7 +1400,7 @@ export async function bulkRecordAttendance(params: {
 
         if (!params.input.overwriteExisting && existingRecords.length > 0) {
           throw new WorkforceConflictError(
-            `${existingRecords.length} selected employee(s) already have attendance on ${params.input.date}. Enable "Update existing records" or edit individually.`
+            `${existingRecords.length} selected employee(s) already have attendance on ${formatDisplayDate(params.input.date)}. Enable "Update existing records" or edit individually.`
           );
         }
 
@@ -1461,7 +1462,7 @@ export async function bulkRecordAttendance(params: {
     } catch (error) {
       if (isPrismaUniqueConstraintError(error)) {
         throw new WorkforceConflictError(
-          `Attendance already exists for one or more employees on ${params.input.date}.`
+          `Attendance already exists for one or more employees on ${formatDisplayDate(params.input.date)}.`
         );
       }
       throw error;
@@ -1500,7 +1501,7 @@ export async function bulkRecordAttendance(params: {
       );
       if (conflicts.length > 0) {
         throw new WorkforceConflictError(
-          `${conflicts.length} selected employee(s) already have attendance on ${params.input.date}. Enable "Update existing records" or edit individually.`
+          `${conflicts.length} selected employee(s) already have attendance on ${formatDisplayDate(params.input.date)}. Enable "Update existing records" or edit individually.`
         );
       }
     }

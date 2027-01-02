@@ -3,7 +3,11 @@ import type {
   JsonPayrollRecord,
   JsonSalaryPaymentRecord,
 } from "../stores/json-store";
-import { formatPaiseToDecimal, parseMoneyToPaise } from "./calculations";
+import {
+  formatDisplayDate,
+  formatPaiseToDecimal,
+  parseMoneyToPaise,
+} from "./calculations";
 
 const MONTH_NAMES = [
   "January",
@@ -108,7 +112,7 @@ export function generatePayslipPdfBuffer(
     y + 13
   );
   doc.text(
-    `Present: ${payroll.presentDays}   |   Paid Leave: ${payroll.paidLeaveDays}   |   Unpaid Leave: ${payroll.unpaidLeaveDays}   |   Absent: ${payroll.absentDays}`,
+    `Present: ${payroll.presentDays}   |   Unpaid Leave: ${payroll.unpaidLeaveDays}   |   Absent: ${payroll.absentDays}`,
     18,
     y + 19
   );
@@ -137,7 +141,7 @@ export function generatePayslipPdfBuffer(
     let rowY = y + 12;
     for (const period of payroll.salaryPeriods) {
       doc.text(
-        `${period.startDate} to ${period.endDate}: Rate ${formatCurrencyAscii(period.monthlySalary)} (Daily ${formatCurrencyAscii(period.dailySalary)}) x ${period.payableDays} days = ${formatCurrencyAscii(period.earnedSalary)}`,
+        `${formatDisplayDate(period.startDate)} to ${formatDisplayDate(period.endDate)}: Rate ${formatCurrencyAscii(period.monthlySalary)} (Daily ${formatCurrencyAscii(period.dailySalary)}) x ${period.payableDays} days = ${formatCurrencyAscii(period.earnedSalary)}`,
         18,
         rowY
       );
@@ -235,7 +239,7 @@ export function generatePayslipPdfBuffer(
         y = 20;
       }
       doc.text(payment.paymentCode, 14, y);
-      doc.text(payment.paymentDate, 44, y);
+      doc.text(formatDisplayDate(payment.paymentDate), 44, y);
       doc.text(payment.paymentMethod, 74, y);
       doc.text(payment.referenceNumber || "-", 108, y);
       doc.text(formatCurrencyAscii(payment.amount), 190, y, {

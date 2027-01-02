@@ -26,6 +26,8 @@ import {
   type CorrectAdvanceInput,
 } from "@/lib/validators/payroll";
 import {
+  formatDisplayDate,
+  formatDisplayMonthYear,
   formatINR,
   formatIsoDateParts,
   getDaysInMonth,
@@ -344,7 +346,7 @@ export function AdvancesManager({
       const selectedPrefix = getMonthPrefix(year, month);
       if (json.advance.advanceDate.slice(0, 7) !== selectedPrefix) {
         toast.success(
-          `Added ${formatINR(json.advance.amount)} (${json.advance.advanceCode}) under ${json.advance.advanceDate.slice(0, 7)} for ${row.fullName}`
+          `Added ${formatINR(json.advance.amount)} (${json.advance.advanceCode}) under ${formatDisplayMonthYear(json.advance.advanceDate)} for ${row.fullName}`
         );
       } else {
         toast.success(
@@ -933,7 +935,7 @@ export function AdvancesManager({
                               Date
                             </span>
                             <p className="mt-1 font-mono text-xs text-foreground">
-                              {adv.advanceDate}
+                              {formatDisplayDate(adv.advanceDate)}
                             </p>
                           </div>
                           <div className="px-1.5 py-2.5">
@@ -1021,7 +1023,7 @@ export function AdvancesManager({
                         {historyEmployee.advances.map((adv) => (
                           <TableRow key={adv.id}>
                             <TableCell className="font-mono text-xs whitespace-nowrap">
-                              {adv.advanceDate}
+                              {formatDisplayDate(adv.advanceDate)}
                             </TableCell>
                             <TableCell className="font-mono text-xs font-semibold text-primary whitespace-nowrap">
                               {adv.advanceCode}
@@ -1119,7 +1121,7 @@ export function AdvancesManager({
                   <SelectContent>
                     {editableAdjustAdvances.map((adv) => (
                       <SelectItem key={adv.id} value={adv.id}>
-                        {adv.advanceCode} · {adv.advanceDate} ·{" "}
+                        {adv.advanceCode} · {formatDisplayDate(adv.advanceDate)} ·{" "}
                         {formatINR(adv.amount)} ({adv.paymentMethod})
                       </SelectItem>
                     ))}

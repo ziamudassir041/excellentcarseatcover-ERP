@@ -17,7 +17,7 @@ import type {
   EmployeeStatus,
   JsonEmployeeRecord,
 } from "@/lib/stores/json-store";
-import { formatINR } from "@/lib/workforce/calculations";
+import { formatDisplayDate, formatINR } from "@/lib/workforce/calculations";
 import { PageHeader } from "@/components/erp/page-header";
 import { EmptyState } from "@/components/erp/empty-state";
 import { Button } from "@/components/ui/button";
@@ -253,7 +253,7 @@ export function EmployeesManager({ initialData }: EmployeesManagerProps) {
                               {employee.fullName}
                             </Link>
                             <p className="text-xs text-muted-foreground">
-                              Joined {employee.joiningDate}
+                              Joined {formatDisplayDate(employee.joiningDate)}
                             </p>
                           </div>
                         </TableCell>

@@ -8,6 +8,7 @@ interface StatCardProps {
   subtitle: string;
   icon: LucideIcon;
   tone?: "default" | "success" | "warning";
+  className?: string;
 }
 
 export function StatCard({
@@ -16,6 +17,7 @@ export function StatCard({
   subtitle,
   icon: Icon,
   tone = "default",
+  className,
 }: StatCardProps) {
   const iconTone =
     tone === "success"
@@ -25,7 +27,7 @@ export function StatCard({
         : "bg-secondary text-primary";
 
   return (
-    <Card className="gap-3 py-4">
+    <Card className={cn("gap-3 py-4", className)}>
       <CardHeader className="flex flex-row items-center justify-between space-y-0 px-5 pb-0">
         <CardTitle className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
           {title}

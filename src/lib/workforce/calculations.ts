@@ -69,6 +69,44 @@ export function formatIsoDateParts(
   return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
+export function formatDisplayDate(
+  value: string | Date | null | undefined
+): string {
+  if (!value) return "";
+  if (typeof value === "string") {
+    const parts = parseIsoDateParts(value);
+    if (parts) {
+      return `${parts.day}-${parts.month}-${parts.year}`;
+    }
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) {
+      return `${parsed.getDate()}-${parsed.getMonth() + 1}-${parsed.getFullYear()}`;
+    }
+    return value;
+  }
+  if (Number.isNaN(value.getTime())) return "";
+  return `${value.getDate()}-${value.getMonth() + 1}-${value.getFullYear()}`;
+}
+
+export function formatDisplayDateTime(
+  value: string | Date | null | undefined
+): string {
+  if (!value) return "";
+  const dt = typeof value === "string" ? new Date(value) : value;
+  if (Number.isNaN(dt.getTime())) return "";
+  const hours = String(dt.getHours()).padStart(2, "0");
+  const minutes = String(dt.getMinutes()).padStart(2, "0");
+  return `${dt.getDate()}-${dt.getMonth() + 1}-${dt.getFullYear()}, ${hours}:${minutes}`;
+}
+
+export function formatDisplayMonthYear(periodOrIso: string): string {
+  const match = /^(\d{4})-(\d{2})/.exec(periodOrIso.trim());
+  if (!match) return periodOrIso;
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  return `${month}-${year}`;
+}
+
 export function getTodayIsoDate(): string {
   const now = new Date();
   return formatIsoDateParts(
